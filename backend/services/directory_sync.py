@@ -129,7 +129,7 @@ async def run_directory_sync(send_invites: bool = True) -> dict[str, Any]:
             doc["employeeId"]: doc
             async for doc in col_user_accounts.find(
                 {"employeeId": {"$exists": True}},
-                {"_id": 0, "employeeId": 1, "isIntern": 1, "canSignIn": 1, "email": 1, "fullName": 1},
+                {"_id": 0, "employeeId": 1, "isIntern": 1, "canSignIn": 1, "email": 1, "fullName": 1, "roleReason": 1},
             )
         }
     except PyMongoError:
@@ -280,18 +280,25 @@ async def run_directory_sync(send_invites: bool = True) -> dict[str, Any]:
     # and their Entra account deleted. Same treatment as a disabled account.
     departed = set(previous) - seen_employee_ids
     for employee_id in departed:
-        if not previous[employee_id].get("canSignIn"):
-            continue  # already inactive, nothing to do
+        prior = previous[employee_id]
+        if prior.get("roleReason") == "absent_from_directory":
+            continue  # already marked on an earlier run
+        # Accounts that could never sign in (interns) still need marking:
+        # without it they stay in the Talent Pool's Interns tab forever.
+        was_active = bool(prior.get("canSignIn"))
         try:
             await col_user_accounts.update_one(
                 {"employeeId": employee_id},
                 {"$set": {
                     "canSignIn": False,
+                    "inTalentPool": False,
                     "status": "Inactive",
                     "roleReason": "absent_from_directory",
                     "directorySyncedAt": datetime.now(timezone.utc),
                 }},
             )
+            if not was_active:
+                continue  # no sessions to revoke, nobody to audit as revoked
             revoked = await revoke_all_for_employee(employee_id)
             summary["deactivated"] += 1
             logger.info(

@@ -20,6 +20,7 @@ import EmployeeListSection from '../components/hr/EmployeeListSection'
 import TalentPool from '../components/hr/TalentPool'
 import MetricsSection from '../components/hr/MetricsSection'
 import AuditLogSection from '../components/hr/AuditLogSection'
+import ConvertResumeButton from '../components/hr/ConvertResumeButton'
 
 export default function HRDashboard() {
   const { user, logout, isAdmin } = useAuth()
@@ -174,6 +175,11 @@ export default function HRDashboard() {
             <img src="/syncfolio-mark.svg" alt="" className="h-7 w-7" />
             <span className="text-sm font-semibold text-slate-800">SyncFolio</span>
           </div>
+        </div>
+
+        {/* Slim action bar: one-off tools that apply to no particular section */}
+        <div className="flex flex-shrink-0 justify-end border-b border-slate-200 bg-white px-4 py-2 sm:px-6">
+          <ConvertResumeButton />
         </div>
 
         {/* Section bodies */}

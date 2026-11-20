@@ -421,6 +421,62 @@ Do NOT return empty arrays or empty objects for these fields.
 """
 
 
+async def _extract_structured(file_path: str, employee_id: str) -> dict:
+    """Runs the Gemini extraction (with the targeted retry for missing critical
+    fields) and returns the cleaned dict. Touches no database — shared by the
+    employee flow, which then saves, and the HR convert flow, which does not."""
+    file_extension = os.path.splitext(file_path)[1].lower()
+
+    # ── Build the Gemini content parts (reused across retries) ──────────
+    if file_extension == ".pdf":
+        base_parts = _build_pdf_contents(file_path, employee_id)
+
+    elif file_extension == ".docx":
+        extracted_text = _docx_tool.parse_docx_bytes(file_path)
+        embedded_images = _docx_tool.extract_embedded_images(file_path)
+        base_parts = [
+            {"text": f"{EXTRACTION_INSTRUCTION}\nUse employee_id: {employee_id}\n\nResume Text:\n{extracted_text}"}
+        ]
+        if embedded_images:
+            base_parts.append({
+                "text": "The resume also contains the following embedded images "
+                        "(e.g. skill tables, charts). Extract any additional information from them:"
+            })
+            base_parts.extend(embedded_images)
+
+    else:
+        raise ValueError(f"Unsupported file type: {file_extension}")
+
+    # ── First extraction attempt ─────────────────────────────────────────
+    raw_text = await _call_gemini_with_retry([{"role": "user", "parts": base_parts}])
+    extracted = _clean_extracted(_parse_gemini_json(raw_text), employee_id)
+
+    # ── Validate — retry once if critical fields are missing ─────────────
+    missing = _missing_fields(extracted)
+    if missing:
+        logger.warning(f"[{employee_id}] Missing fields after first extraction: {missing}. Retrying...")
+        retry_suffix = _RETRY_INSTRUCTION_SUFFIX.format(missing=", ".join(missing))
+        retry_parts = list(base_parts)
+        # Prepend retry note to the first text part
+        retry_parts[0] = {
+            "text": retry_parts[0]["text"] + "\n\n" + retry_suffix
+        }
+        raw_text2 = await _call_gemini_with_retry([{"role": "user", "parts": retry_parts}])
+        extracted2 = _clean_extracted(_parse_gemini_json(raw_text2), employee_id)
+
+        # Merge: use retry result for fields that were missing, keep original for the rest
+        for field in missing:
+            top_key = field.split(".")[0]
+            if extracted2.get(top_key):
+                extracted[top_key] = extracted2[top_key]
+                logger.info(f"[{employee_id}] Recovered '{top_key}' on retry.")
+
+        still_missing = _missing_fields(extracted)
+        if still_missing:
+            logger.warning(f"[{employee_id}] Still missing after retry: {still_missing}")
+    return extracted
+
+
 async def extract_resume(
     employee_id: str,
     file_path: str = "",
@@ -437,55 +493,7 @@ async def extract_resume(
         }
 
     try:
-        file_extension = os.path.splitext(file_path)[1].lower()
-
-        # ── Build the Gemini content parts (reused across retries) ──────────
-        if file_extension == ".pdf":
-            base_parts = _build_pdf_contents(file_path, employee_id)
-
-        elif file_extension == ".docx":
-            extracted_text = _docx_tool.parse_docx_bytes(file_path)
-            embedded_images = _docx_tool.extract_embedded_images(file_path)
-            base_parts = [
-                {"text": f"{EXTRACTION_INSTRUCTION}\nUse employee_id: {employee_id}\n\nResume Text:\n{extracted_text}"}
-            ]
-            if embedded_images:
-                base_parts.append({
-                    "text": "The resume also contains the following embedded images "
-                            "(e.g. skill tables, charts). Extract any additional information from them:"
-                })
-                base_parts.extend(embedded_images)
-
-        else:
-            return {"status": "error", "message": f"Unsupported file type: {file_extension}"}
-
-        # ── First extraction attempt ─────────────────────────────────────────
-        raw_text = await _call_gemini_with_retry([{"role": "user", "parts": base_parts}])
-        extracted = _clean_extracted(_parse_gemini_json(raw_text), employee_id)
-
-        # ── Validate — retry once if critical fields are missing ─────────────
-        missing = _missing_fields(extracted)
-        if missing:
-            logger.warning(f"[{employee_id}] Missing fields after first extraction: {missing}. Retrying...")
-            retry_suffix = _RETRY_INSTRUCTION_SUFFIX.format(missing=", ".join(missing))
-            retry_parts = list(base_parts)
-            # Prepend retry note to the first text part
-            retry_parts[0] = {
-                "text": retry_parts[0]["text"] + "\n\n" + retry_suffix
-            }
-            raw_text2 = await _call_gemini_with_retry([{"role": "user", "parts": retry_parts}])
-            extracted2 = _clean_extracted(_parse_gemini_json(raw_text2), employee_id)
-
-            # Merge: use retry result for fields that were missing, keep original for the rest
-            for field in missing:
-                top_key = field.split(".")[0]
-                if extracted2.get(top_key):
-                    extracted[top_key] = extracted2[top_key]
-                    logger.info(f"[{employee_id}] Recovered '{top_key}' on retry.")
-
-            still_missing = _missing_fields(extracted)
-            if still_missing:
-                logger.warning(f"[{employee_id}] Still missing after retry: {still_missing}")
+        extracted = await _extract_structured(file_path, employee_id)
 
         # ── Save to DB ───────────────────────────────────────────────────────
         payload = EmployeePayload(**extracted)
@@ -577,3 +585,39 @@ async def generate_resume_docx(employee_id: str) -> dict:
 
     except Exception as e:
         return {"status": "error", "message": f"Resume generation failed: {str(e)}"}
+
+
+async def convert_resume_to_template(file_path: str) -> dict:
+    """Extract a resume and render it into the org template, without saving
+    anything.
+
+    For HR converting a candidate's resume: the person is not an employee, so
+    nothing may be written under an employee id, to the database, or to GCS.
+    Returns {"status": "success", "path": <temp .docx>, "filename": <name>};
+    the caller owns the temp file and must delete it.
+    """
+    if not file_path or not os.path.exists(file_path):
+        return {"status": "error", "message": "Uploaded file not found."}
+    try:
+        extracted = await _extract_structured(file_path, "CANDIDATE")
+        payload = EmployeePayload(**extracted)
+        norm_result = _normalizer.normalize(payload)
+        if norm_result["status"] == "error":
+            return norm_result
+
+        gen_result = _docx_tool.generate_resume(
+            template_path=_TEMPLATE_PATH,
+            normalized_data=norm_result["data"],
+        )
+        if gen_result["status"] == "error":
+            return gen_result
+
+        return {
+            "status": "success",
+            "path": gen_result["data"],
+            "filename": _docx_tool._build_output_filename(norm_result["data"]),
+        }
+    except json.JSONDecodeError as e:
+        return {"status": "error", "message": f"Gemini returned invalid JSON: {str(e)}"}
+    except Exception as e:
+        return {"status": "error", "message": f"Conversion failed: {str(e)}"}

@@ -866,7 +866,7 @@ async def get_talent_pool() -> Dict[str, Any]:
         interns: list[Dict[str, Any]] = []
 
         accounts = await col_user_accounts.find(
-            {"inTalentPool": True},
+            {"inTalentPool": True, "roleReason": {"$ne": "absent_from_directory"}},
             {
                 "_id": 0, "employeeId": 1, "fullName": 1, "email": 1,
                 "jobTitle": 1, "department": 1, "isIntern": 1, "canSignIn": 1,

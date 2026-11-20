@@ -84,6 +84,9 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # The frontend is on another origin, so without this the browser hides
+    # Content-Disposition and downloads lose the server-chosen filename.
+    expose_headers=["Content-Disposition"],
 )
 
 app.include_router(auth_router, prefix="/api")

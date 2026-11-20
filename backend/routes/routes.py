@@ -641,6 +641,59 @@ def _validate_upload(file: UploadFile, file_bytes: bytes) -> Optional[str]:
     return None
 
 
+@router.post("/hr/convert-resume")
+async def convert_resume(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    current_user: CurrentUser = Depends(require_hr),
+):
+    """HR: turn any resume (a candidate's, not an employee's) into the org
+    template and hand it straight back as a download.
+
+    Runs the same extraction and template steps as an employee upload but
+    stops before the persistence steps: nothing is written to employee data,
+    the database or GCS, because the person is not an employee. The generated
+    file is deleted once it has been streamed to HR.
+    """
+    from tools.resume_tool import convert_resume_to_template
+
+    file_bytes = await file.read()
+    validation_error = _validate_upload(file, file_bytes)
+    if validation_error:
+        raise HTTPException(status_code=400, detail=validation_error)
+
+    suffix = os.path.splitext(file.filename or "")[1].lower()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp.write(file_bytes)
+        source_path = tmp.name
+    try:
+        result = await convert_resume_to_template(source_path)
+    finally:
+        if os.path.exists(source_path):
+            os.remove(source_path)
+
+    if result.get("status") != "success":
+        logger.error("HR resume conversion failed: %s", result.get("message"))
+        raise HTTPException(
+            status_code=422,
+            detail=result.get("message") or "Could not process this resume.",
+        )
+
+    await write_audit_event(
+        event_type="RESUME_CONVERTED",
+        actor=current_user.employee_id,
+        payload={"source_filename": os.path.basename(file.filename or ""),
+                 "output_filename": result["filename"]},
+    )
+    background_tasks.add_task(os.remove, result["path"])
+    return FileResponse(
+        result["path"],
+        filename=result["filename"],
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        background=background_tasks,
+    )
+
+
 @router.post("/upload-resume")
 async def upload_resume(
     file: UploadFile = File(...),
