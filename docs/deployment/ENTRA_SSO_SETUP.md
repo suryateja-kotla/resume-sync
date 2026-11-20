@@ -186,8 +186,10 @@ Set by env, evaluated in this order:
 
 ```
 ADMIN     ADMIN_EMAILS contains the signed-in email
-HR        department ∈ HR_DEPARTMENTS  OR  jobTitle ∈ HR_JOB_TITLES
-EMPLOYEE  everyone else
+HR        department ∈ HR_DEPARTMENTS  OR  jobTitle has a word in HR_TITLE_KEYWORDS (AVP, VP, CEO, CBO, Director)
+          (or exactly matches HR_JOB_TITLES)
+EMPLOYEE  everyone else (the "TECH" persona: resume profile + monthly reminder;
+          anyone with the HR persona is never sent the monthly email)
 ```
 
 HR is read-only plus Excel export. Delete-employee and the audit log are ADMIN-only.
@@ -205,7 +207,7 @@ Interns cannot sign in. A person is treated as permanent only when **both**
 signals agree:
 
 - `employeeType` contains none of `INTERN_TYPE_MARKERS` (default: `intern`)
-- `employeeId` does not start with `INTERN_ID_PREFIX` (default: `T`)
+- `employeeId` does not start with `INTERN_ID_PREFIX` (default: `T0`)
 
 Interns are still synced from the directory and visible to HR in the Talent Pool
 section. When their record flips to permanent, the sync sends them an invite to

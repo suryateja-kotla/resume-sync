@@ -53,67 +53,52 @@ class EntraSettings(BaseSettings):
 
     # HR: department match OR job-title match. Either one is sufficient.
     #
-    # Covers the workforce functions (HR/TM/TA) plus the internal support
-    # departments, all confirmed as needing the HR persona. Two notes:
+    # Everyone else is the TECH persona (role value EMPLOYEE): they get a
+    # resume profile and the monthly reminder. HR is limited to the
+    # non-technical functions below plus company leadership.
     #
-    #  - Misspelt departments ("Finanace") are handled by matches_any()'s
-    #    typo tolerance rather than being listed here, so this stays a clean
-    #    list of intended values.
-    #  - "Support" and "Maternity Leave" are deliberately absent. The single
-    #    Support account has no job title, and the Maternity Leave record is a
-    #    Software Engineer whose department was overwritten with a leave
-    #    status — neither should carry privileged access.
-    hr_departments: str = (
-        "HR,TM,TA,IT,Finance,Operations,"
-        "Business Development,MMS,Management"
-    )
+    #  - Short names ("BPO") only ever match exactly; matches_any() allows one
+    #    typo only for values of 5+ characters.
+    #  - "Maternity Leave" is deliberately absent: that record is a Software
+    #    Engineer whose department was overwritten with a leave status, so she
+    #    must not carry privileged access.
+    hr_departments: str = "Support,Operations,BPO,Marketing"
 
-    # Seniority-based HR access. VP/CBO/Account Director were added because
-    # the original list granted HR to Directors while leaving the VP above
-    # them — and the US-based managers — as plain employees.
+    # Leadership titles that carry HR, matched as whole words inside the title
+    # rather than as exact titles, because the directory spells them many ways
+    # ("AVP-Engineering, Cloud Services", "Enterprise Architect & Director of
+    # Technology"). A word match means "VPN Engineer" does not count as "VP".
     #
-    # Note these are matched on title, not on the "SSUS" employee-id prefix:
-    # that prefix marks US *location*, not seniority. Of 15 SSUS staff only 4
-    # are managers; the other 11 are client-facing engineers who must stay
-    # EMPLOYEE and keep receiving resume reminders.
-    # "Delivery Manager" is listed separately from "Technical Delivery
-    # Manager" — the two are the same function but the directory spells them
-    # differently, and they are too far apart for typo tolerance to bridge.
+    # Matched on title, not on the "SSUS" employee-id prefix: that prefix marks
+    # US *location*, not seniority.
+    hr_title_keywords: str = "AVP,VP,CEO,CBO,Director"
+
+    # Exact titles that carry HR, for roles the keywords cannot express.
+    # "Delivery Manager" is listed separately from the two "...Delivery
+    # Manager" spellings because they are too far apart for typo tolerance to
+    # bridge.
     #
     # Only the two most senior architect titles are here. Architect is
     # technical seniority rather than a workforce function: Software / SDET /
-    # Test Architects do not staff projects or run appraisals, so they have no
-    # need to read every employee's resume and stay EMPLOYEE.
+    # Test Architects stay TECH.
     hr_job_titles: str = (
-        "Director of Technical Delivery-AI,"
         "Technical Delivery Manager,"
-        "Director of Technical Delivery,"
-        "VP of Technical Delivery,"
+        "Technology Delivery Manager,"
         "Delivery Manager,"
         "TM Business Partner,"
-        "Account Director,"
-        "Senior Account Director,"
         "Principal Architect,"
-        "Senior Technical Architect,"
-        "CBO,"
-        "CEO"
+        "Senior Technical Architect"
     )
 
-    # Departments excluded from the monthly resume-update email.
-    #
-    # The email chases people to keep their *technical* resume current, so the
-    # non-technical support functions are suppressed. MMS is intentionally NOT
-    # here — its two Technical Writers count as technical staff. Nor are the
-    # client-delivery departments, which are the whole point of the exercise.
+    # Departments excluded from the monthly resume-update email, on top of
+    # everyone holding the HR persona (who are never emailed — see
+    # role_service.receives_monthly_email).
     #
     # "Maternity Leave" is suppressed for outreach only: that person keeps her
-    # EMPLOYEE persona and can still sign in, she is just not chased monthly
-    # while on leave. When HR restores her real department both the emails and
-    # her normal treatment resume with no code change.
-    email_excluded_departments: str = (
-        "HR,TM,TA,IT,Finance,Operations,"
-        "Business Development,Management,Support,Maternity Leave"
-    )
+    # TECH persona and can still sign in, she is just not chased monthly while
+    # on leave. When HR restores her real department both the emails and her
+    # normal treatment resume with no code change.
+    email_excluded_departments: str = "Maternity Leave"
 
     # Department whose members appear in the Talent Pool section.
     talent_pool_department: str = "Talent Pool"
@@ -190,9 +175,10 @@ class EntraSettings(BaseSettings):
     # Both signals must agree before someone is treated as permanent:
     # employeeType must not contain any of these, and employeeId must not
     # carry the intern prefix. Interns are synced and visible to HR but
-    # cannot sign in.
+    # cannot sign in. Interns are issued T0### ids; "T0" rather than "T" so an
+    # unrelated id that merely starts with T is not swept in.
     intern_type_markers: str = "intern"
-    intern_id_prefix: str = "T"
+    intern_id_prefix: str = "T0"
 
     # ── Outbound email ────────────────────────────────────────────────────
     #
@@ -298,6 +284,10 @@ class EntraSettings(BaseSettings):
     @cached_property
     def hr_job_title_list(self) -> list[str]:
         return _split_csv(self.hr_job_titles)
+
+    @cached_property
+    def hr_title_keyword_list(self) -> list[str]:
+        return _split_csv(self.hr_title_keywords)
 
     @cached_property
     def intern_type_marker_list(self) -> list[str]:

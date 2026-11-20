@@ -227,9 +227,32 @@ export default function SkillDashboard() {
                           <p className="font-semibold text-slate-800">{emp.name}</p>
                           <a href={`mailto:${emp.email}`} className="block truncate text-sm text-violet-600 hover:underline">{emp.email}</a>
                         </div>
-                        <span className="flex-shrink-0 whitespace-nowrap rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-500">
-                          {emp.employee_id}
-                        </span>
+                        {/* ID stays put; the download tucks underneath it so
+                            neither the ID nor the full-width history button
+                            below has to give up space for it. */}
+                        <div className="flex flex-shrink-0 flex-col items-end gap-1.5">
+                          <span className="whitespace-nowrap rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-500">
+                            {emp.employee_id}
+                          </span>
+                          {emp.resume_path ? (
+                            <a
+                              href={`${API_BASE_URL}/hr/resume-file/${encodeURIComponent(emp.employee_id)}`}
+                              title={`Download ${emp.name || emp.employee_id}'s resume`}
+                              aria-label={`Download ${emp.name || emp.employee_id}'s resume`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 transition hover:bg-emerald-100"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
+                          ) : (
+                            <span
+                              title="No resume uploaded yet"
+                              aria-label="No resume uploaded yet"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-300"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <div className="grid min-w-0 gap-3 sm:grid-cols-2">
                         <div className="rounded-2xl border border-slate-200 bg-white p-3">

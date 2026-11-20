@@ -174,6 +174,22 @@ def matches_any(value: str | None, candidates: list[str]) -> str | None:
     return None
 
 
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+def matches_hr_title(job_title: str | None) -> str | None:
+    """The HR title rule that matches, or None.
+
+    Leadership keywords (AVP, VP, CEO, ...) match as whole words anywhere in
+    the title; configured exact titles fall back to matches_any().
+    """
+    words = set(_WORD.findall(normalize(job_title)))
+    for keyword in settings.hr_title_keyword_list:
+        if keyword in words:
+            return keyword
+    return matches_any(job_title, settings.hr_job_title_list)
+
+
 @dataclass(frozen=True)
 class AccessDecision:
     """Outcome of evaluating one directory record.
@@ -273,22 +289,14 @@ def in_talent_pool(department: str | None) -> bool:
 def receives_monthly_email(department: str | None, job_title: str | None = None) -> bool:
     """Whether this person is chased monthly to refresh their resume.
 
-    Two independent exclusions, because the population splits two ways:
+    Anyone holding the HR persona is not emailed — HR staff and leadership do
+    not keep a technical resume. That is checked here from the same department
+    and title rules resolve_role uses, so the two cannot drift apart. On top of
+    that, EMAIL_EXCLUDED_DEPARTMENTS suppresses outreach for people who keep the
+    TECH persona but should not be chased (Maternity Leave).
 
-    - by department — the non-technical support functions (HR, TM, TA,
-      Finance, IT, Operations, Biz Dev, Management, Support). MMS is
-      deliberately absent: its Technical Writers count as technical staff.
-
-    - by job title — the delivery leadership (Directors, Technical Delivery
-      Managers, Delivery Manager, Principal / Senior Technical Architect).
-      Department alone cannot catch these: they sit in EFX-*, JA, AI CoE and
-      Revvity alongside the engineers they lead, so a department rule would
-      either miss them or wrongly suppress their whole team.
-
-    Note this is still not keyed to the *persona*. MMS Technical Writers hold
-    the HR persona via their department yet are emailed, and the ADMIN is an
-    ordinary employee who is emailed too. Persona governs what you can see;
-    these two rules govern whether you maintain your own resume.
+    The ADMIN allowlist is not part of this: an admin who is otherwise a
+    normal employee is still emailed.
     """
     if (
         matches_any(
@@ -297,7 +305,9 @@ def receives_monthly_email(department: str | None, job_title: str | None = None)
         is not None
     ):
         return False
-    return matches_any(job_title, settings.hr_job_title_list) is None
+    if matches_any(canonical_department(department), settings.hr_department_list):
+        return False
+    return matches_hr_title(job_title) is None
 
 
 def resolve_role(
@@ -320,7 +330,7 @@ def resolve_role(
     if matches_any(canonical_department(department), settings.hr_department_list):
         return Role.HR
 
-    if matches_any(job_title, settings.hr_job_title_list):
+    if matches_hr_title(job_title):
         return Role.HR
 
     return Role.EMPLOYEE
@@ -415,7 +425,7 @@ def evaluate(user: dict) -> AccessDecision:
         )
     ):
         reason = f"hr_department:{matched}"
-    elif (matched := matches_any(user.get("jobTitle"), settings.hr_job_title_list)):
+    elif (matched := matches_hr_title(user.get("jobTitle"))):
         reason = f"hr_job_title:{matched}"
     else:
         reason = "default_employee"

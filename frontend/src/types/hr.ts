@@ -34,6 +34,9 @@ export interface SkillEmployee {
   primary_skill?: string
   secondary_skill?: string
   skill_history?: SkillHistoryEntry[]
+  /** GCS blob name. Absent when the person has never uploaded a resume —
+   *  which is what the download button checks before offering itself. */
+  resume_path?: string
 }
 
 export type MonthlyResponse = 'Updated' | 'Declined' | 'No Response' | 'Pending'

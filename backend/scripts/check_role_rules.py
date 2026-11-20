@@ -84,13 +84,13 @@ check(
 print("\nFuzzy matching — real typos corrected")
 
 check(
-    "'Finanace' resolves to HR via 'finance'",
-    evaluate(user(department="Finanace")).role,
+    "'Marketting' (typo) resolves to HR via 'marketing'",
+    evaluate(user(department="Marketting")).role,
     Role.HR,
 )
 check(
-    "'Finanace' is also suppressed from the monthly email",
-    evaluate(user(department="Finanace")).receives_monthly_email,
+    "'Marketting' is also suppressed from the monthly email",
+    evaluate(user(department="Marketting")).receives_monthly_email,
     False,
 )
 check(
@@ -104,8 +104,8 @@ check(
     "papertrail",
 )
 check(
-    "two edits is too far: 'Finnnance' does not match",
-    rs.matches_any("Finnnance", ["finance"]),
+    "two edits is too far: 'Marketttting' does not match",
+    rs.matches_any("Marketttting", ["marketing"]),
     None,
 )
 
@@ -130,14 +130,9 @@ check(
     "business development",
 )
 check(
-    "'Biz Dev' gets HR even though only 'Business Development' is configured",
+    "'Biz Dev' is TECH now (Business Development is no longer an HR department)",
     evaluate(user(department="Biz Dev", jobTitle="Digital Marketing Executive")).role,
-    Role.HR,
-)
-check(
-    "'Biz Dev' is also suppressed from the monthly email",
-    evaluate(user(department="Biz Dev")).receives_monthly_email,
-    False,
+    Role.EMPLOYEE,
 )
 check(
     "'SpeechPandit' stays EMPLOYEE (aliasing must not grant access)",
@@ -259,7 +254,7 @@ check(
     False,
 )
 check(
-    "T-prefix alone blocks, even if employeeType looks permanent",
+    "T0-prefix alone blocks, even if employeeType looks permanent",
     evaluate(user(employeeType="Full Time", employeeId="T0099")).can_sign_in,
     False,
 )
@@ -271,6 +266,16 @@ check(
 check(
     "'ST008' is NOT treated as an intern (starts with S, not T)",
     evaluate(user(employeeId="ST008")).can_sign_in,
+    True,
+)
+check(
+    "an id starting with T but not T0 is not an intern by id alone",
+    evaluate(user(employeeType="Full Time", employeeId="TX100")).can_sign_in,
+    True,
+)
+check(
+    "T0 id goes to interns: is_intern is set",
+    evaluate(user(employeeType="Full Time", employeeId="T0123")).is_intern,
     True,
 )
 check(
@@ -303,53 +308,68 @@ check(
 print("\nPersona assignment")
 
 check(
-    "VP of Technical Delivery gets HR",
-    evaluate(user(department="Management", jobTitle="VP of Technical Delivery")).role,
+    "Support department gets HR",
+    evaluate(user(department="Support", jobTitle="Talent Acquisition Manager")).role,
     Role.HR,
 )
+for dept in ("Operations", "BPO", "Marketing", " support "):
+    check(f"{dept.strip()} department gets HR", evaluate(user(department=dept)).role, Role.HR)
+for dept in ("Cloud Delivery", "AI", "Products", "Talent Pool", "Intern", "JA", "Frontlands", "Papertrail"):
+    check(f"{dept} is TECH (EMPLOYEE)", evaluate(user(department=dept)).role, Role.EMPLOYEE)
 check(
-    "casing drift: 'Director Of Technical Delivery' gets HR",
-    evaluate(user(department="AI CoE", jobTitle="Director Of Technical Delivery")).role,
-    Role.HR,
+    "the retired HR departments no longer grant HR",
+    [evaluate(user(department=d)).role for d in ("HR", "TM", "TA", "Finance", "IT", "Management")],
+    [Role.EMPLOYEE] * 6,
 )
 check(
-    "a US-based engineer stays EMPLOYEE (id prefix grants nothing)",
+    "a Tech user with a blank department is TECH",
+    evaluate(user(department=None, jobTitle="Technical Program Manager")).role,
+    Role.EMPLOYEE,
+)
+
+print("\nLeadership titles — HR by whole-word match")
+for title in (
+    "CEO",
+    "CBO",
+    "Director of Technology",
+    "Director of Technical Delivery-AI",
+    "Enterprise Architect & Director of Technology",
+    "Account Director",
+    "Technical Delivery Manager",
+    "Technology Delivery Manager",
+    "Delivery Manager",
+    "Principal Architect",
+    "Senior Technical Architect ",
+    "AVP, Healthcare Practice",
+    "AVP-Engineering, Cloud Services",
+    "VP of Sales (EMEA) & Head of Global Talent Operations",
+    "VP-AI Solutions & Enterprise Architecture",
+    "avp - sales",
+):
+    decision = evaluate(user(department="Cloud Delivery", jobTitle=title))
+    check(f"{title!r}: HR persona", decision.role, Role.HR)
+    check(f"{title!r}: NOT emailed", decision.receives_monthly_email, False)
+
+for title in (
+    "Software Architect",
+    "Test Architect",
+    "SDET Architect",
+    "VPN Engineer",
+    "Senior Software Engineer",
+):
+    decision = evaluate(user(department="Cloud Delivery", jobTitle=title))
+    check(f"{title!r}: TECH persona", decision.role, Role.EMPLOYEE)
+    check(f"{title!r}: emailed", decision.receives_monthly_email, True)
+
+check(
+    "a US-based engineer stays TECH (id prefix grants nothing)",
     evaluate(user(employeeId="SSUS09", jobTitle="Senior Software Engineer")).role,
     Role.EMPLOYEE,
 )
 check(
-    "'Delivery Manager' gets HR (not just 'Technical Delivery Manager')",
-    evaluate(user(jobTitle="Delivery Manager")).role,
+    "a US-based VP gets HR by title, not by prefix",
+    evaluate(user(employeeId="SSUS03", department="AI", jobTitle="VP-AI Solutions")).role,
     Role.HR,
-)
-
-# Architects are split deliberately: the two most senior titles carry HR, the
-# rest do not. These four guard that boundary — the titles are similar enough
-# that a loosened fuzzy threshold would quietly merge them.
-check(
-    "Principal Architect gets HR",
-    evaluate(user(jobTitle="Principal Architect")).role,
-    Role.HR,
-)
-check(
-    "Senior Technical Architect gets HR even with a trailing space",
-    evaluate(user(jobTitle="Senior Technical Architect ")).role,
-    Role.HR,
-)
-check(
-    "Software Architect stays EMPLOYEE",
-    evaluate(user(jobTitle="Software Architect")).role,
-    Role.EMPLOYEE,
-)
-check(
-    "Test Architect stays EMPLOYEE",
-    evaluate(user(jobTitle="Test Architect")).role,
-    Role.EMPLOYEE,
-)
-check(
-    "SDET Architect stays EMPLOYEE",
-    evaluate(user(jobTitle="SDET Architect")).role,
-    Role.EMPLOYEE,
 )
 check(
     "a US-based engineer still receives the monthly email",
@@ -357,7 +377,7 @@ check(
     True,
 )
 check(
-    "Maternity Leave keeps EMPLOYEE persona",
+    "Maternity Leave keeps the TECH persona",
     evaluate(user(department="Maternity Leave", jobTitle="Software Engineer")).role,
     Role.EMPLOYEE,
 )
@@ -366,42 +386,25 @@ check(
     evaluate(user(department="Maternity Leave")).receives_monthly_email,
     False,
 )
-check(
-    "MMS is technical — still emailed",
-    evaluate(user(department="MMS", jobTitle="Technical Writer")).receives_monthly_email,
-    True,
-)
+for dept in ("Support", "Operations", "BPO", "Marketing"):
+    check(f"{dept}: not emailed", evaluate(user(department=dept)).receives_monthly_email, False)
 check(
     "client delivery staff are emailed",
-    evaluate(user(department="EFX-I9HQ")).receives_monthly_email,
+    evaluate(user(department="Cloud Delivery")).receives_monthly_email,
     True,
 )
 
-# Delivery leads sit in the same departments as the engineers they lead, so
-# only the job title distinguishes them. These guard that the title-based
-# email exclusion does not leak onto the wider team.
-print("\nLeads — HR persona but no monthly email")
+# ── Talent Pool / bench ──────────────────────────────────────────────────────
+print("\nTalent Pool -> bench")
 
-for lead_title in (
-    "Director of Technical Delivery",
-    "Technical Delivery Manager",
-    "Delivery Manager",
-    "Principal Architect",
-    "Senior Technical Architect",
-):
-    decision = evaluate(user(department="EFX-I9HQ", jobTitle=lead_title))
-    check(f"{lead_title}: HR persona", decision.role, Role.HR)
-    check(f"{lead_title}: NOT emailed", decision.receives_monthly_email, False)
-
+pooled = evaluate(user(department="Talent Pool"))
+check("Talent Pool member is in the pool", pooled.in_talent_pool, True)
+check("...and can sign in (bench, not intern)", (pooled.can_sign_in, pooled.is_intern), (True, False))
+check("...as TECH", pooled.role, Role.EMPLOYEE)
 check(
-    "an engineer in the SAME department is still emailed",
-    evaluate(user(department="EFX-I9HQ", jobTitle="Senior Software Engineer")).receives_monthly_email,
-    True,
-)
-check(
-    "Software Architect is emailed (not a lead)",
-    evaluate(user(department="EFX-UC-Edge", jobTitle="Software Architect")).receives_monthly_email,
-    True,
+    "an engineer on a project is not in the pool",
+    evaluate(user(department="Cloud Delivery")).in_talent_pool,
+    False,
 )
 
 # ── Result ───────────────────────────────────────────────────────────────────

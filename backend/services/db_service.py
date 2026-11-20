@@ -888,6 +888,11 @@ async def get_talent_pool() -> Dict[str, Any]:
             ).to_list(length=None)
         }
 
+        # Same batched treatment for the resume path: HR downloads resumes
+        # straight from these cards, and the card needs to know whether one
+        # exists at all before offering the button.
+        resume_paths = await _get_resume_paths_by_employee_id(bench_ids)
+
         for account in accounts:
             employee_id = account.get("employeeId")
 
@@ -919,6 +924,7 @@ async def get_talent_pool() -> Dict[str, Any]:
                 "primary_skill":       skill.get("primary_skill"),
                 "secondary_skill":     skill.get("secondary_skill"),
                 "has_profile":         bool(skill),
+                "resume_path":         resume_paths.get(employee_id),
             })
 
         return {"bench": bench, "interns": interns}

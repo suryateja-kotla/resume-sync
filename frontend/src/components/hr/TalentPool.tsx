@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
-import { Sparkles, Users, BriefcaseBusiness, ArrowRight, GraduationCap, MapPin } from 'lucide-react'
+import { Sparkles, Users, BriefcaseBusiness, Download, GraduationCap, MapPin } from 'lucide-react'
+import { API_BASE_URL } from '../../api/axios'
 import { useCachedResource } from '../../hooks/useCachedResource'
 import SkillChips from './SkillChips'
 
@@ -15,6 +16,9 @@ interface BenchMember {
   primary_skill?: string
   secondary_skill?: string
   has_profile: boolean
+  /** GCS blob name, absent when nothing has been uploaded — the card offers
+   *  the download only when this is set, rather than linking to a 404. */
+  resume_path?: string
 }
 
 interface Intern {
@@ -163,12 +167,28 @@ export default function TalentPool({ onCountChange }: Props) {
                     </div>
                   </div>
 
-                  <div className="mt-4 flex items-center justify-between rounded-2xl border border-violet-100 bg-violet-50/80 px-3 py-2.5 text-sm text-violet-700">
-                    <div className="flex items-center gap-2">
-                      <BriefcaseBusiness className="h-4 w-4" />
-                      Available for allocation
+                  {/* The right-hand slot used to hold a decorative ArrowRight,
+                      which implied the card was clickable when it never was.
+                      It now carries the one action HR actually wants next. */}
+                  <div className="mt-4 flex items-center justify-between gap-2 rounded-2xl border border-violet-100 bg-violet-50/80 py-2 pl-3 pr-2 text-sm text-violet-700">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <BriefcaseBusiness className="h-4 w-4 flex-shrink-0" />
+                      <span className="truncate">Available for allocation</span>
                     </div>
-                    <ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
+                    {emp.resume_path ? (
+                      <a
+                        href={`${API_BASE_URL}/hr/resume-file/${encodeURIComponent(emp.employee_id)}`}
+                        title={`Download ${emp.name || emp.employee_id}'s resume`}
+                        className="inline-flex flex-shrink-0 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Resume
+                      </a>
+                    ) : (
+                      <span className="flex-shrink-0 whitespace-nowrap px-1 text-xs font-medium text-slate-400">
+                        No resume
+                      </span>
+                    )}
                   </div>
                 </div>
               ))}
