@@ -178,6 +178,9 @@ class EntraSettings(BaseSettings):
     # cannot sign in. Interns are issued T0### ids; "T0" rather than "T" so an
     # unrelated id that merely starts with T is not swept in.
     intern_type_markers: str = "intern"
+    # A job title with one of these as a whole word also marks an intern
+    # ("Software Intern"). Whole word, so "International Sales" does not count.
+    intern_title_markers: str = "intern,interns,internship"
     intern_id_prefix: str = "T0"
 
     # ── Outbound email ────────────────────────────────────────────────────
@@ -288,6 +291,10 @@ class EntraSettings(BaseSettings):
     @cached_property
     def hr_title_keyword_list(self) -> list[str]:
         return _split_csv(self.hr_title_keywords)
+
+    @cached_property
+    def intern_title_marker_list(self) -> list[str]:
+        return _split_csv(self.intern_title_markers)
 
     @cached_property
     def intern_type_marker_list(self) -> list[str]:

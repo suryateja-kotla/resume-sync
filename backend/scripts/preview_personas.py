@@ -107,10 +107,11 @@ def main() -> int:
     print("-" * 66)
     pooled = [(u, d) for u, d in decisions if d.in_talent_pool]
     bench = [(u, d) for u, d in pooled if d.can_sign_in]
-    interns = [(u, d) for u, d in pooled if d.is_intern]
+    # Interns are listed wherever they sit, not only when in the pool department.
+    interns = [(u, d) for u, d in decisions if d.is_intern and d.employee_id]
     print(f"   Bench tab   {len(bench):>4}  (permanent, unallocated, can sign in)")
     print(f"   Interns tab {len(interns):>4}  (read-only, no account)")
-    other = len(pooled) - len(bench) - len(interns)
+    other = len([1 for _, d in pooled if not d.can_sign_in and not d.is_intern])
     if other:
         print(f"   unclassified {other:>3}  (in pool but neither — check these)")
 

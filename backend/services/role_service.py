@@ -252,21 +252,31 @@ def resolve_employee_id(raw: str | None) -> str | None:
     return employee_id
 
 
-def is_intern(employee_type: str | None, employee_id: str | None) -> bool:
-    """True if either signal says intern.
+def is_intern(
+    employee_type: str | None,
+    employee_id: str | None,
+    job_title: str | None = None,
+) -> bool:
+    """True if any signal says intern: employeeType, the T0 id prefix, or the
+    word "intern" in the job title.
 
-    Deliberately an OR: a person is only login-capable when *both* signals
-    agree they are permanent. In the current directory the two never disagree
-    (4 interns, flagged identically by both), so this costs nothing today and
-    protects against a half-updated record later — e.g. HR changes the
-    employeeType at conversion but has not yet reissued the SS-series ID.
+    Deliberately an OR: a person is only login-capable when *all* signals
+    agree they are permanent. That protects against a half-updated record —
+    e.g. HR changes the employeeType at conversion but has not yet reissued the
+    SS-series ID or retitled them "Software Engineer". It also means a person
+    flips to non-intern only once every signal has been updated, which is the
+    moment the sync sees them convert.
     """
     normalized_type = normalize(employee_type)
     if any(marker in normalized_type for marker in settings.intern_type_marker_list):
         return True
 
     prefix = settings.intern_id_prefix.strip().casefold()
-    return bool(prefix) and (employee_id or "").strip().casefold().startswith(prefix)
+    if prefix and (employee_id or "").strip().casefold().startswith(prefix):
+        return True
+
+    title_words = set(_WORD.findall(normalize(job_title)))
+    return any(marker in title_words for marker in settings.intern_title_marker_list)
 
 
 def in_talent_pool(department: str | None) -> bool:
@@ -368,7 +378,7 @@ def evaluate(user: dict) -> AccessDecision:
             email, employee_id,
         )
 
-    intern = is_intern(user.get("employeeType"), employee_id)
+    intern = is_intern(user.get("employeeType"), employee_id, user.get("jobTitle"))
     pooled = in_talent_pool(department)
 
     def deny(reason: DenyReason) -> AccessDecision:

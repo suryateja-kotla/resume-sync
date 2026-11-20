@@ -866,7 +866,14 @@ async def get_talent_pool() -> Dict[str, Any]:
         interns: list[Dict[str, Any]] = []
 
         accounts = await col_user_accounts.find(
-            {"inTalentPool": True, "roleReason": {"$ne": "absent_from_directory"}},
+            # Interns are listed wherever they sit — they are in a client
+            # department, not the Talent Pool one. Bench is the pool
+            # department's permanent staff. Anyone missing from the directory
+            # is hidden either way.
+            {
+                "$or": [{"inTalentPool": True}, {"isIntern": True}],
+                "roleReason": {"$ne": "absent_from_directory"},
+            },
             {
                 "_id": 0, "employeeId": 1, "fullName": 1, "email": 1,
                 "jobTitle": 1, "department": 1, "isIntern": 1, "canSignIn": 1,
@@ -905,6 +912,11 @@ async def get_talent_pool() -> Dict[str, Any]:
                     "employee_type":   account.get("employeeType"),
                     "office_location": account.get("officeLocation"),
                 })
+                continue
+
+            # Bench is permanent staff who can still sign in; a disabled or
+            # blocked account is not allocatable.
+            if not account.get("canSignIn"):
                 continue
 
             # Bench members are real employees, so surface the skill data HR

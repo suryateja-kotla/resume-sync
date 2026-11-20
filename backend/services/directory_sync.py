@@ -138,6 +138,12 @@ async def run_directory_sync(send_invites: bool = True) -> dict[str, Any]:
         summary["aborted"] = "db_read_failed"
         return summary
 
+    previous_by_email = {
+        (doc.get("email") or "").strip().lower(): doc
+        for doc in previous.values()
+        if doc.get("email")
+    }
+
     # ── Detect employeeIds claimed by more than one Entra account ──────────
     #
     # The app keys identity on employeeId, so two accounts sharing one is not
@@ -203,6 +209,34 @@ async def run_directory_sync(send_invites: bool = True) -> dict[str, Any]:
         employee_id = decision.employee_id
         seen_employee_ids.add(employee_id)
         prior = previous.get(employee_id)
+
+        # Conversion usually reissues the id (T0### -> SS###) while the mailbox
+        # stays the same. Our unique email index would reject the new row as an
+        # identity conflict, and the old intern row would linger. Same email on
+        # a former intern means same person: re-key the row to the new id so
+        # the history carries over and the transition below is detected.
+        if prior is None:
+            email = (user.get("mail") or user.get("userPrincipalName") or "").strip().lower()
+            old = previous_by_email.get(email) if email else None
+            if (
+                old
+                and old["employeeId"] != employee_id
+                and old.get("isIntern")
+                and not decision.is_intern
+            ):
+                old_id = old["employeeId"]
+                try:
+                    await col_user_accounts.update_one(
+                        {"employeeId": old_id}, {"$set": {"employeeId": employee_id}}
+                    )
+                    previous[employee_id] = {**old, "employeeId": employee_id}
+                    previous.pop(old_id, None)
+                    prior = previous[employee_id]
+                    logger.info(
+                        "Intern id reissued: %s -> %s (%s)", old_id, employee_id, email
+                    )
+                except PyMongoError:
+                    logger.exception("Could not re-key %s to %s", old_id, employee_id)
 
         try:
             result = await upsert_user_from_directory(user, decision, user.get("id", ""))

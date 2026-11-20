@@ -279,6 +279,31 @@ check(
     True,
 )
 check(
+    "'Intern' in the job title alone marks an intern, even with an SS id",
+    evaluate(user(employeeType="Full Time", employeeId="SS123", jobTitle="Software Intern")).is_intern,
+    True,
+)
+check(
+    "...and blocks sign-in",
+    evaluate(user(employeeType="Full Time", employeeId="SS123", jobTitle="Software Intern")).reason,
+    "intern_not_permanent",
+)
+check(
+    "'Intern' title with stray spacing is still caught",
+    evaluate(user(jobTitle=" Intern")).is_intern,
+    True,
+)
+check(
+    "'International Sales Manager' is NOT an intern (whole-word match)",
+    evaluate(user(jobTitle="International Sales Manager")).is_intern,
+    False,
+)
+check(
+    "converted: permanent type, SS id and a real title is not an intern",
+    evaluate(user(employeeType="Full Time", employeeId="SS600", jobTitle="Software Engineer")).is_intern,
+    False,
+)
+check(
     "blank employeeType does not imply intern",
     evaluate(user(employeeType=None)).can_sign_in,
     True,
