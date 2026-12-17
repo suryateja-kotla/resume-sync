@@ -337,9 +337,15 @@ check(
     evaluate(user(department="Support", jobTitle="Talent Acquisition Manager")).role,
     Role.HR,
 )
-for dept in ("Operations", "BPO", "Marketing", " support "):
+for dept in (
+    "Operations", "BPO", "Marketing", " support ",
+    "Core HR", "Human Resources", "Talent Acquisition", "Talent Mobility",
+):
     check(f"{dept.strip()} department gets HR", evaluate(user(department=dept)).role, Role.HR)
-for dept in ("Cloud Delivery", "AI", "Products", "Talent Pool", "Intern", "JA", "Frontlands", "Papertrail"):
+for dept in (
+    "Cloud Delivery", "AI", "Products", "Talent Pool", "Intern", "JA", "Frontlands", "Papertrail",
+    "Finance", "Information Technology", "Immigration Support",
+):
     check(f"{dept} is TECH (EMPLOYEE)", evaluate(user(department=dept)).role, Role.EMPLOYEE)
 check(
     "the retired HR departments no longer grant HR",

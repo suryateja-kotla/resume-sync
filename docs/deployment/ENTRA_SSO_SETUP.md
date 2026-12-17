@@ -116,7 +116,14 @@ SESSION_COOKIE_SAMESITE=none,\
 SESSION_COOKIE_SECURE=true
 ```
 
-`SAMESITE=none` is required in production because the frontend and backend are on
+In production the browser only talks to the frontend host: its nginx proxies
+`/api` to the backend, so the session cookie is first-party and survives browsers
+that block third-party cookies. Entra still returns to the backend's registered
+redirect URI, which passes the browser on to the frontend's `/api/auth/callback`
+to finish sign-in there. No extra redirect URI is needed.
+
+`SAMESITE=none` is kept so that a client calling the backend host directly still
+works. It was originally required because the frontend and backend are on
 different `*.run.app` hosts. `run.app` is on the Public Suffix List, so browsers
 treat them as separate sites and would drop a `lax` cookie on the API call.
 
@@ -158,6 +165,7 @@ production, where the two Cloud Run hosts are genuinely different sites.
 There is no token anywhere in the browser.
 
 ```
+0. {API} is the frontend's own /api in production (proxied to the backend)
 1. Click "Sign in with Microsoft"
    -> full navigation to  GET {API}/auth/login
 2. Backend mints state + nonce + PKCE verifier, 302 to Microsoft
@@ -196,6 +204,10 @@ HR is read-only plus Excel export. Delete-employee and the audit log are ADMIN-o
 
 Matching is case-insensitive and trimmed, because the tenant's free-text fields
 drift in casing.
+
+`HR_DEPARTMENTS` is set on every deploy from `azure-pipelines.yml`, so change it
+there as well as in `entra_config.py`. When IT renames a department in Entra, its
+members silently drop to EMPLOYEE; run `scripts/preview_personas.py` to check.
 
 To grant someone admin rights, add their email to `ADMIN_EMAILS` and redeploy.
 That is deliberate — it keeps the admin set in access-controlled deployment

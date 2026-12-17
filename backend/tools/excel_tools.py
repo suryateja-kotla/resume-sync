@@ -4,10 +4,14 @@ import datetime
 import pandas as pd
 import logging
 
+from config.entra_config import settings
+
 logger = logging.getLogger(__name__)
 
 _OUTPUT_DIR = os.getenv("EXCEL_OUTPUT_DIR", "output_excels")
-_BACKEND_BASE_URL = os.getenv("BACKEND_BASE_URL", "http://localhost:8000")
+# Resume links go through the frontend's /api proxy: the session cookie belongs
+# to that origin, so a link straight to the backend host would be a 401.
+_APP_BASE_URL = settings.frontend_base_url.rstrip("/")
 
 
 def create_talent_excel(employee_data_json: str) -> dict:
@@ -78,7 +82,7 @@ def create_talent_excel(employee_data_json: str) -> dict:
                     # credential we don't currently have. This is the real
                     # .docx, not a rendered approximation: HR needs the exact
                     # file, not a preview that may render slightly differently.
-                    url = f"{_BACKEND_BASE_URL}/api/hr/resume-file/{employee_id}"
+                    url = f"{_APP_BASE_URL}/api/hr/resume-file/{employee_id}"
                     worksheet.write_url(
                         row_idx, resume_col, url,
                         cell_format=link_format, string="Open Resume",

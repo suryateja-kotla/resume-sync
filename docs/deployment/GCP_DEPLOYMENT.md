@@ -79,9 +79,8 @@ they were written with Cloud Run in mind (dynamic `$PORT` handling, multi-stage 
   PDF/image processing), installs `requirements.txt`, runs
   `uvicorn main:app --host 0.0.0.0 --port ${PORT}`. Cloud Run injects `$PORT` at runtime.
 - **`frontend/Dockerfile`** — two-stage build: `node:20-slim` builds the Vite/React app
-  (`VITE_API_URL` is baked into the static JS bundle at this build stage — there is no
-  runtime env var once it's a static SPA), then `nginx:1.27-alpine` serves the built
-  `dist/` output on port 8080 (see `frontend/nginx.conf`).
+  (which calls the API at the same-origin path `/api`), then `nginx:1.27-alpine` serves the built
+  `dist/` output on port 8080 and proxies `/api` to the `BACKEND_URL` build arg (see `frontend/nginx.conf`).
 
 Images are tagged twice on every push: `:$(Build.BuildId)` (unique, traceable, enables rollback
 to a specific past build) and `:latest`.
@@ -114,9 +113,8 @@ worth revisiting (Secret Manager) if this app's data sensitivity increases.
 | `JWT_SECRET_KEY`, `JWT_ALGORITHM`, token expiry vars | Auth config |
 | `EMAIL_DELIVERY_MODE`, `SMTP_*` | Outgoing email config |
 
-The frontend Cloud Run service needs **no environment variables** — it's a pure static file
-server; the API URL is permanently compiled into the JS bundle at build time via the
-`VITE_API_URL` build arg.
+The frontend Cloud Run service needs **no environment variables** — nginx serves the static
+files and proxies `/api` to the backend, whose address is set by the `BACKEND_URL` build arg.
 
 ---
 
@@ -134,10 +132,9 @@ server; the API URL is permanently compiled into the JS bundle at build time via
 3. **Authenticate to GCP** — `gcloud auth activate-service-account` as `sync-folio-deployer`,
    sets project, configures Docker's credential helper for Artifact Registry
 4. **Build and push backend image**
-5. **Deploy backend to Cloud Run** — updates `sync-folio-backend` with the new image; no
-   `--set-env-vars` flag, so existing environment variables configured on the service are
-   preserved and only the image changes
-6. **Build and push frontend image** — `VITE_API_URL` build arg set to the backend's known
+5. **Deploy backend to Cloud Run** — updates `sync-folio-backend` with the new image and
+   sets `HR_DEPARTMENTS`; every other environment variable on the service is preserved
+6. **Build and push frontend image** — `BACKEND_URL` build arg set to the backend's known
    live URL
 7. **Deploy frontend to Cloud Run** — updates the `sync-folio` service
 8. **Clean up service account key** — deletes the temp key file; runs even if an earlier
@@ -204,10 +201,9 @@ gcloud run deploy sync-folio-backend \
 ### Frontend — build, push, deploy
 
 ```bash
-# Build (VITE_API_URL must be the backend's real, live URL — it gets baked into the
-# static JS bundle at build time and cannot be changed afterward without rebuilding)
+# Build (BACKEND_URL must be the backend's real, live URL — nginx proxies /api to it)
 docker build \
-  --build-arg VITE_API_URL=https://sync-folio-backend-327366424759.us-central1.run.app/api \
+  --build-arg BACKEND_URL=https://sync-folio-backend-327366424759.us-central1.run.app \
   -t us-central1-docker.pkg.dev/sync-folio/sync-folio/frontend:v1 \
   ./frontend
 

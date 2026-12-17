@@ -18,6 +18,10 @@ variables:
     value: 'https://sync-folio-backend-327366424759.us-central1.run.app'
   - name: FRONTEND_URL
     value: 'https://sync-folio-327366424759.us-central1.run.app'
+  # Departments that get the HR view. Set on every deploy so a stale value on
+  # the service cannot override it; keep in step with entra_config.py.
+  - name: HR_DEPARTMENTS
+    value: 'Support,Operations,BPO,Marketing,Core HR,Human Resources,Talent Acquisition,Talent Mobility'
   - name: IMAGE_TAG
     value: '$(Build.BuildId)'
 
@@ -66,6 +70,7 @@ steps:
           --image=$(AR_REPO)/backend:$(IMAGE_TAG) \
           --region=$(GCP_REGION) \
           --service-account=sync-folio-backend@$(GCP_PROJECT).iam.gserviceaccount.com \
+          --update-env-vars="^@^HR_DEPARTMENTS=$(HR_DEPARTMENTS)" \
           --quiet
 
   - task: Bash@3
@@ -74,7 +79,7 @@ steps:
       targetType: 'inline'
       script: |
         docker build \
-          --build-arg VITE_API_URL=$(BACKEND_URL)/api \
+          --build-arg BACKEND_URL=$(BACKEND_URL) \
           -t $(AR_REPO)/frontend:$(IMAGE_TAG) \
           -t $(AR_REPO)/frontend:latest \
           ./frontend

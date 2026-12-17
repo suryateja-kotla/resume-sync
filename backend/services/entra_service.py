@@ -111,6 +111,10 @@ def build_authorize_url(transaction: LoginTransaction) -> str:
         "nonce": transaction.nonce,
         "code_challenge": _code_challenge(transaction.code_verifier),
         "code_challenge_method": "S256",
+        # Always show the account picker. Otherwise Microsoft silently reuses
+        # whichever account is already signed in, so someone who signs out to
+        # switch to the admin mailbox is put straight back in as themselves.
+        "prompt": "select_account",
     }
     return f"{settings.authorize_endpoint}?{urllib.parse.urlencode(query)}"
 

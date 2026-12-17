@@ -108,7 +108,13 @@ async def login():
 
 
 @router.get("/callback")
-async def callback(request: Request, code: str = "", state: str = "", error: str = ""):
+async def callback(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    error: str = "",
+    relayed: bool = False,
+):
     if error:
         logger.warning("Entra returned an error at callback: %s", error)
         return _redirect_with_error("auth_failed")
@@ -120,6 +126,23 @@ async def callback(request: Request, code: str = "", state: str = "", error: str
     # cookie. Either alone is weaker: the transaction proves we started it, the
     # cookie proves *this* browser started it.
     if request.cookies.get(_LOGIN_STATE_COOKIE) != state:
+        # Sign-in starts on the frontend's own origin, which proxies /api here,
+        # so the state cookie lives there — but Entra returns to the redirect
+        # URI registered on this host, which cannot see it. Pass the browser on
+        # once, so the check below runs (and the session cookie is set) on the
+        # origin the app is used from. That makes the cookie first-party;
+        # browsers that block third-party cookies dropped it before.
+        #
+        # Nothing is trusted or consumed on this hop, and the target is fixed
+        # by config, so it is neither a bypass nor an open redirect.
+        if not relayed:
+            query = urllib.parse.urlencode(
+                {"code": code, "state": state, "relayed": "true"}
+            )
+            return RedirectResponse(
+                f"{settings.frontend_base_url}/api/auth/callback?{query}",
+                status_code=status.HTTP_302_FOUND,
+            )
         logger.warning("login state cookie mismatch — possible login CSRF")
         return _redirect_with_error("auth_failed")
 

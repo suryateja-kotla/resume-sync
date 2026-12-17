@@ -8,9 +8,9 @@ RUN npm ci
 
 COPY . .
 
-# Bake the backend URL in at build time (Vite inlines VITE_* vars into the
-# static bundle — there is no runtime env var once this is a static SPA).
-ARG VITE_API_URL
+# Baked in at build time (Vite inlines VITE_* vars into the static bundle).
+# Same-origin path: nginx below proxies it to the backend.
+ARG VITE_API_URL=/api
 ENV VITE_API_URL=${VITE_API_URL}
 
 RUN npm run build
@@ -19,6 +19,11 @@ RUN npm run build
 FROM nginx:1.27-alpine
 
 COPY --from=build /app/dist /usr/share/nginx/html
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY nginx.conf /etc/nginx/templates/default.conf.template
+
+# Where nginx proxies /api to: origin only, no trailing slash or path.
+ARG BACKEND_URL
+RUN test -n "$BACKEND_URL" || (echo "BACKEND_URL build arg is required" && exit 1)
+ENV BACKEND_URL=${BACKEND_URL} NGINX_ENVSUBST_FILTER=^BACKEND_URL$
 
 EXPOSE 8080

@@ -57,12 +57,18 @@ class EntraSettings(BaseSettings):
     # resume profile and the monthly reminder. HR is limited to the
     # non-technical functions below plus company leadership.
     #
+    #  - Core HR / Human Resources / Talent Acquisition / Talent Mobility are
+    #    the people functions that used to sit under "Support" in the directory.
+    #    Finance and Information Technology were split out too, but are TECH.
     #  - Short names ("BPO") only ever match exactly; matches_any() allows one
     #    typo only for values of 5+ characters.
     #  - "Maternity Leave" is deliberately absent: that record is a Software
     #    Engineer whose department was overwritten with a leave status, so she
     #    must not carry privileged access.
-    hr_departments: str = "Support,Operations,BPO,Marketing"
+    hr_departments: str = (
+        "Support,Operations,BPO,Marketing,"
+        "Core HR,Human Resources,Talent Acquisition,Talent Mobility"
+    )
 
     # Leadership titles that carry HR, matched as whole words inside the title
     # rather than as exact titles, because the directory spells them many ways
