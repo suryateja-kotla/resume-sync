@@ -161,6 +161,21 @@ async def revoke_session(session_id: str) -> None:
         logger.error("session revoke failed: %s", exc)
 
 
+async def set_role_for_employee(employee_id: str, role: str) -> None:
+    """Apply a role change to sessions that are already open.
+
+    The role is copied into the session at sign-in, so without this a browser
+    holding an earlier session keeps the old access — too little after a
+    promotion, too much after a demotion — until that session expires.
+    """
+    try:
+        await col_sessions.update_many(
+            {"employee_id": employee_id, "role": {"$ne": role}}, {"$set": {"role": role}}
+        )
+    except PyMongoError as exc:
+        logger.error("session role update failed for %s: %s", employee_id, exc)
+
+
 async def revoke_all_for_employee(employee_id: str) -> int:
     """Kill every session for one person.
 

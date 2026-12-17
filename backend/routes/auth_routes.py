@@ -21,6 +21,7 @@ the user needs to land on a page, not a stack trace.
 from __future__ import annotations
 
 import logging
+import time
 import urllib.parse
 
 from fastapi import APIRouter, Depends, Request, status
@@ -46,6 +47,7 @@ from services.session_service import (
     create_login_transaction,
     create_session,
     revoke_session,
+    set_role_for_employee,
 )
 
 logger = logging.getLogger(__name__)
@@ -88,10 +90,21 @@ def _cookie_kwargs(http_only: bool, max_age: int | None = None) -> dict:
 
 
 @router.get("/login")
-async def login():
+async def login(via_frontend: bool = False):
     """Kick off sign-in. The browser is sent to Microsoft; nothing is trusted
-    from the caller, so this endpoint takes no parameters — in particular no
-    caller-supplied redirect target, which would be an open-redirect."""
+    from the caller — in particular there is no caller-supplied redirect
+    target, which would be an open-redirect.
+
+    Always starts on the frontend's origin, so that is where the cookies land.
+    A browser still running an older release calls this host directly; without
+    the hop its session would sit on a different origin from the current app's.
+    """
+    if not via_frontend:
+        return RedirectResponse(
+            f"{settings.frontend_base_url}/api/auth/login?via_frontend=true",
+            status_code=status.HTTP_302_FOUND,
+        )
+
     transaction = start_login()
     await create_login_transaction(
         transaction.state, transaction.nonce, transaction.code_verifier
@@ -189,6 +202,8 @@ async def callback(
     await adopt_reissued_id(decision.employee_id, identity.object_id)
     await upsert_user_from_directory(profile, decision, identity.object_id)
 
+    await set_role_for_employee(decision.employee_id, decision.role.value)
+
     # csrf_token itself isn't used here — it's read back from the session on
     # the next /auth/me call instead of being set as a cookie. See the note
     # on response.set_cookie below.
@@ -209,8 +224,11 @@ async def callback(
         payload={"role": decision.role.value, "reason": decision.reason},
     )
 
+    # The unique query makes the browser fetch the page rather than reuse a
+    # copy of "/" cached from before the frontend sent Cache-Control.
     response = RedirectResponse(
-        f"{settings.frontend_base_url}/", status_code=status.HTTP_302_FOUND
+        f"{settings.frontend_base_url}/?signed_in={int(time.time())}",
+        status_code=status.HTTP_302_FOUND,
     )
     # Session id: httpOnly, unreadable by JavaScript. An XSS cannot exfiltrate it.
     response.set_cookie(

@@ -47,7 +47,7 @@ from services.db_service import (
 )
 from services.graph_service import fetch_all_users
 from services.role_service import evaluate, has_staff_id, normalize, resolve_employee_id
-from services.session_service import revoke_all_for_employee
+from services.session_service import revoke_all_for_employee, set_role_for_employee
 
 logger = logging.getLogger(__name__)
 
@@ -163,7 +163,7 @@ async def run_directory_sync(send_invites: bool = True) -> dict[str, Any]:
             doc["employeeId"]: doc
             async for doc in col_user_accounts.find(
                 {"employeeId": {"$exists": True}},
-                {"_id": 0, "employeeId": 1, "isIntern": 1, "canSignIn": 1, "email": 1, "fullName": 1, "roleReason": 1, "entraObjectId": 1},
+                {"_id": 0, "employeeId": 1, "isIntern": 1, "canSignIn": 1, "email": 1, "fullName": 1, "role": 1, "roleReason": 1, "entraObjectId": 1},
             )
         }
     except PyMongoError:
@@ -312,6 +312,8 @@ async def run_directory_sync(send_invites: bool = True) -> dict[str, Any]:
 
         if decision.can_sign_in:
             summary["can_sign_in"] += 1
+            if prior and prior.get("role") != decision.role.value:
+                await set_role_for_employee(employee_id, decision.role.value)
 
         # Intern -> permanent. Only counts as a conversion when we have seen
         # this person before AND they were previously an intern; otherwise the
