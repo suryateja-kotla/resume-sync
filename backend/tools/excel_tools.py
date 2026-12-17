@@ -63,7 +63,7 @@ def create_talent_excel(employee_data_json: str) -> dict:
         # column width. xlsxwriter has no native auto-fit, so width is
         # computed from the actual string lengths written to the sheet.
         for col_idx, col_name in enumerate(df.columns):
-            max_content_len = df[col_name].astype(str).map(len).max()
+            max_content_len = df[col_name].map(lambda value: len(str(value))).max()
             header_len = len(str(col_name))
             width = max(max_content_len, header_len, 10) + 2  # padding
             worksheet.set_column(col_idx, col_idx, min(width, 60))

@@ -41,11 +41,12 @@ from config.entra_config import settings
 from services.db_service import (
     col_user_accounts,
     invalidate_active_employee_cache,
+    rekey_employee,
     upsert_user_from_directory,
     write_audit_event,
 )
 from services.graph_service import fetch_all_users
-from services.role_service import evaluate
+from services.role_service import evaluate, has_staff_id, normalize, resolve_employee_id
 from services.session_service import revoke_all_for_employee
 
 logger = logging.getLogger(__name__)
@@ -80,6 +81,39 @@ def _pick_preferred_account(accounts: list[dict[str, Any]]) -> dict[str, Any]:
         return on_domain[0]
 
     return sorted(on_domain or accounts, key=address)[0]
+
+
+def _find_reissued_record(
+    user: dict[str, Any],
+    by_object_id: dict[str, dict[str, Any]],
+    by_email: dict[str, dict[str, Any]],
+    directory_ids: set[str],
+) -> dict[str, Any] | None:
+    """The record we already hold for this person under a different employee id.
+
+    Ids get reissued on conversion from intern, on relocation, and sometimes
+    while someone is still an intern. The same Entra account is proof of the
+    same person. A matching address alone is not — mailboxes are reused — so it
+    also needs the old record to be an intern's, or a departed one with the
+    same name (the account was recreated).
+
+    Never matches an id that someone in the directory is still using.
+    """
+    object_id = user.get("id") or ""
+    email = (user.get("mail") or user.get("userPrincipalName") or "").strip().lower()
+
+    old = by_object_id.get(object_id) if object_id else None
+    if old and old["employeeId"] not in directory_ids:
+        return old
+
+    old = by_email.get(email) if email else None
+    if old and old["employeeId"] not in directory_ids:
+        same_name = normalize(old.get("fullName")) == normalize(user.get("displayName"))
+        if old.get("isIntern") or (
+            same_name and old.get("roleReason") == "absent_from_directory"
+        ):
+            return old
+    return None
 
 
 async def run_directory_sync(send_invites: bool = True) -> dict[str, Any]:
@@ -129,7 +163,7 @@ async def run_directory_sync(send_invites: bool = True) -> dict[str, Any]:
             doc["employeeId"]: doc
             async for doc in col_user_accounts.find(
                 {"employeeId": {"$exists": True}},
-                {"_id": 0, "employeeId": 1, "isIntern": 1, "canSignIn": 1, "email": 1, "fullName": 1, "roleReason": 1},
+                {"_id": 0, "employeeId": 1, "isIntern": 1, "canSignIn": 1, "email": 1, "fullName": 1, "roleReason": 1, "entraObjectId": 1},
             )
         }
     except PyMongoError:
@@ -142,6 +176,12 @@ async def run_directory_sync(send_invites: bool = True) -> dict[str, Any]:
         (doc.get("email") or "").strip().lower(): doc
         for doc in previous.values()
         if doc.get("email")
+    }
+    previous_by_object_id = {
+        doc["entraObjectId"]: doc for doc in previous.values() if doc.get("entraObjectId")
+    }
+    directory_ids = {
+        resolved for u in directory if (resolved := resolve_employee_id(u.get("employeeId")))
     }
 
     # ── Detect employeeIds claimed by more than one Entra account ──────────
@@ -192,6 +232,8 @@ async def run_directory_sync(send_invites: bool = True) -> dict[str, Any]:
     seen_employee_ids: set[str] = set()
     conversions: list[dict[str, Any]] = []
     summary["conflicts"] = []
+    summary["reissued_ids"] = []
+    summary["pending_conversion"] = []
 
     for user in directory:
         # Loser of a duplicate-employeeId contest — writing it would clobber
@@ -210,33 +252,25 @@ async def run_directory_sync(send_invites: bool = True) -> dict[str, Any]:
         seen_employee_ids.add(employee_id)
         prior = previous.get(employee_id)
 
-        # Conversion usually reissues the id (T0### -> SS###) while the mailbox
-        # stays the same. Our unique email index would reject the new row as an
-        # identity conflict, and the old intern row would linger. Same email on
-        # a former intern means same person: re-key the row to the new id so
-        # the history carries over and the transition below is detected.
+        # Reissued id: the mailbox stays the same, so writing a second row would
+        # be refused by the unique email index and the person would stay stuck
+        # on their old record. Move their history to the new id first.
         if prior is None:
-            email = (user.get("mail") or user.get("userPrincipalName") or "").strip().lower()
-            old = previous_by_email.get(email) if email else None
-            if (
-                old
-                and old["employeeId"] != employee_id
-                and old.get("isIntern")
-                and not decision.is_intern
-            ):
+            old = _find_reissued_record(
+                user, previous_by_object_id, previous_by_email, directory_ids
+            )
+            if old:
                 old_id = old["employeeId"]
                 try:
-                    await col_user_accounts.update_one(
-                        {"employeeId": old_id}, {"$set": {"employeeId": employee_id}}
-                    )
-                    previous[employee_id] = {**old, "employeeId": employee_id}
+                    await rekey_employee(old_id, employee_id, actor="directory_sync")
+                    prior = previous[employee_id] = {**old, "employeeId": employee_id}
                     previous.pop(old_id, None)
-                    prior = previous[employee_id]
-                    logger.info(
-                        "Intern id reissued: %s -> %s (%s)", old_id, employee_id, email
-                    )
+                    summary["reissued_ids"].append(f"{old_id} -> {employee_id}")
                 except PyMongoError:
                     logger.exception("Could not re-key %s to %s", old_id, employee_id)
+
+        if decision.is_intern and has_staff_id(employee_id):
+            summary["pending_conversion"].append(employee_id)
 
         try:
             result = await upsert_user_from_directory(user, decision, user.get("id", ""))
@@ -289,6 +323,14 @@ async def run_directory_sync(send_invites: bool = True) -> dict[str, Any]:
                     "email": (user.get("mail") or user.get("userPrincipalName") or "").strip(),
                     "name": user.get("displayName") or employee_id,
                 }
+            )
+            # Recorded here, not when the invite is sent, so a conversion is
+            # still on file if the email fails or invites are switched off.
+            await write_audit_event(
+                event_type="INTERN_CONVERTED",
+                actor="directory_sync",
+                employee_id=employee_id,
+                payload={"email": conversions[-1]["email"]},
             )
 
         # Someone who could sign in yesterday and cannot today — disabled,
@@ -356,6 +398,13 @@ async def run_directory_sync(send_invites: bool = True) -> dict[str, Any]:
     if conversions and send_invites:
         summary["invites_sent"] = await _send_conversion_invites(conversions)
 
+    if summary["pending_conversion"]:
+        logger.warning(
+            "Staff id issued but Entra still marks them as interns, so they cannot "
+            "sign in: %s. Update employeeType / jobTitle in Entra to finish converting them.",
+            ", ".join(summary["pending_conversion"]),
+        )
+
     # The sync is the only thing that changes who counts as active, so drop
     # the cache now rather than leaving HR views stale for up to the TTL.
     invalidate_active_employee_cache()
@@ -406,12 +455,6 @@ async def _send_conversion_invites(conversions: list[dict[str, Any]]) -> int:
                 update_url=email_settings.frontend_update_url,
             )
             sent += 1
-            await write_audit_event(
-                event_type="INTERN_CONVERTED",
-                actor="directory_sync",
-                employee_id=person["employee_id"],
-                payload={"invited_email": person["email"]},
-            )
             logger.info(
                 "Intern converted to permanent: %s — invite sent to %s",
                 person["employee_id"],

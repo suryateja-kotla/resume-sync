@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
-import { Mail, Send, Sparkles, UserPlus, CheckCircle2, AlertCircle, Clock3 } from 'lucide-react'
+import { Mail, Send, Sparkles, UserPlus, CheckCircle2, AlertCircle, Clock3, RefreshCw } from 'lucide-react'
 import api from '../../api/axios'
+import { invalidate } from '../../hooks/useCachedResource'
 import { NewEmployee } from '../../types/hr'
 
 interface Props {
@@ -16,6 +17,9 @@ export default function NewEmployeesSection({ onCountChange }: Props) {
   const [manualEmailInput, setManualEmailInput] = useState('')
   const [manualSending, setManualSending] = useState(false)
   const [manualResults, setManualResults] = useState<{ email: string; status: 'sent' | 'error'; message?: string }[]>([])
+
+  const [syncing, setSyncing] = useState(false)
+  const [syncMessage, setSyncMessage] = useState('')
 
   const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -35,6 +39,32 @@ export default function NewEmployeesSection({ onCountChange }: Props) {
       }
     } catch { /* ignore */ }
     finally { setLoading(false) }
+  }
+
+  // The directory is read once a day; this pulls it now, so someone IT added
+  // or converted this morning shows up without waiting for tomorrow.
+  const syncDirectory = async () => {
+    setSyncing(true)
+    setSyncMessage('')
+    try {
+      const { data } = await api.post('/admin/sync')
+      const summary = data.summary ?? {}
+      if (summary.aborted) {
+        setSyncMessage('Could not read the directory. Nothing was changed.')
+        return
+      }
+      setSyncMessage(
+        `Updated ${summary.upserted} people` +
+        (summary.converted ? `, ${summary.converted} moved from intern to full time` : '') +
+        (summary.errors ? `, ${summary.errors} could not be updated` : '') + '.'
+      )
+      invalidate()
+      await fetchNewEmployees()
+    } catch {
+      setSyncMessage('Refresh failed. Please try again.')
+    } finally {
+      setSyncing(false)
+    }
   }
 
   const sendInvite = async (email: string) => {
@@ -163,7 +193,17 @@ export default function NewEmployeesSection({ onCountChange }: Props) {
           <div className="mb-4 flex items-center gap-2">
             <Clock3 className="h-5 w-5 text-slate-600" />
             <h3 className="text-lg font-semibold text-slate-800">Still waiting for a resume</h3>
+            <button
+              onClick={syncDirectory}
+              disabled={syncing}
+              title="Updates everyone from Microsoft Entra. Interns who became full time are emailed their invite."
+              className="ml-auto inline-flex items-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-sm font-medium text-violet-700 transition hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
+              {syncing ? 'Refreshing…' : 'Refresh from directory'}
+            </button>
           </div>
+          {syncMessage && <p role="status" className="mb-4 text-sm text-slate-600">{syncMessage}</p>}
           {loading ? (
             <div className="flex items-center justify-center py-10">
               <div className="h-8 w-8 animate-spin rounded-full border-2 border-violet-500 border-t-transparent" />
@@ -185,7 +225,7 @@ export default function NewEmployeesSection({ onCountChange }: Props) {
                       <div className="min-w-0">
                         <p className="truncate font-semibold text-slate-800">{emp.name}</p>
                         <p className="truncate text-sm text-slate-500">{emp.email}</p>
-                        <p className="mt-0.5 text-xs text-slate-400">ID: {emp.employee_id}{emp.department ? ` · ${emp.department}` : ''}</p>
+                        <p className="mt-0.5 text-xs text-slate-400">ID: {emp.employee_id}{emp.department ? ` · ${emp.department}` : ''}{emp.hire_date ? ` · Joined ${new Date(emp.hire_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}</p>
                       </div>
                     </div>
                     <div className="flex flex-col items-start gap-2 sm:items-end">

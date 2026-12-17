@@ -252,6 +252,14 @@ def resolve_employee_id(raw: str | None) -> str | None:
     return employee_id
 
 
+# Ids given to permanent staff, as opposed to the T0/IN/SST series for interns.
+_STAFF_ID = re.compile(r"SS(US|IC)?\d+", re.IGNORECASE)
+
+
+def has_staff_id(employee_id: str | None) -> bool:
+    return bool(_STAFF_ID.fullmatch((employee_id or "").strip()))
+
+
 def is_intern(
     employee_type: str | None,
     employee_id: str | None,

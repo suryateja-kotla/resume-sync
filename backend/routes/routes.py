@@ -13,19 +13,19 @@ from services.auth_service import CurrentUser, get_current_user, require_admin, 
 from services.gcs_service import delete_resume, download_resume_bytes
 from services.db_service import (
     get_audit_log,
-    get_all_skill_summary_employees,
     get_talent_pool,
     get_employee_by_email,
     get_employee_by_id,
     get_employee_resume_data,
-    get_employee_skill_summary,
+    get_live_skill_summary,
+    get_staff_rows,
     get_employees_by_skill,
-    get_full_employee_directory,
     get_hr_metrics,
     get_new_employees,
     get_resume_path,
     get_skill_rack_summary,
     save_employee_resume_data,
+    set_total_experience,
     upsert_employee_skill_summary,
     upsert_resume_path,
     write_audit_event,
@@ -225,6 +225,13 @@ async def update_employee_profile(
     if save_result.get("status") != "success":
         logger.error(f"Failed to save resume data for {employee_id}: {save_result}")
         return save_result
+
+    # Experience is shown from the skill profile, so an edit made here has to
+    # reach it. Every section save resends the old figure; only act on a change.
+    new_total = request.total_experience
+    if new_total is not None and new_total != existing_resume.get("total_experience"):
+        await set_total_experience(employee_id, new_total)
+
     existing_resume_path = await get_resume_path(employee_id)
     if existing_resume_path:
         try:
@@ -260,19 +267,10 @@ async def get_skill_summary(current_user: CurrentUser = Depends(get_current_user
     if not emp:
         return {"status": "error", "message": "Employee not found"}
 
-    summary = await get_employee_skill_summary(employee_id)
-    return {
-        "status": "success",
-        "data": summary
-        or {
-            "employee_id": employee_id,
-            "name": emp.get("fullName"),
-            "current_designation": "",
-            "current_skill": "",
-            "total_exp": 0,
-            "current_skill_exp": 0,
-        },
-    }
+    summary = await get_live_skill_summary(employee_id)
+    if summary is None:
+        return {"status": "error", "message": "Could not load skill profile"}
+    return {"status": "success", "data": summary}
 
 
 @router.put("/employee-skill-summary")
@@ -288,13 +286,15 @@ async def update_skill_summary(
     # employee_id, name and email are always derived from the session and the
     # employee record — never from the request body, which keeps them immutable.
     name = emp.get("fullName", "")
-    before = await get_employee_skill_summary(employee_id) or {}
+    before = await get_live_skill_summary(employee_id) or {}
 
     result = await upsert_employee_skill_summary(
         employee_id=employee_id,
         name=name,
         email=emp.get("email"),
-        current_designation=request.current_designation,
+        # The job title is owned by Entra; what the form sends only counts for
+        # the few people whose directory record has none.
+        current_designation=(emp.get("jobTitle") or "").strip() or request.current_designation,
         current_skill=request.current_skill,
         total_exp=request.total_exp,
         current_skill_exp=request.current_skill_exp,
@@ -305,7 +305,7 @@ async def update_skill_summary(
     if result.get("status") != "success":
         return result
 
-    summary = await get_employee_skill_summary(employee_id)
+    summary = await get_live_skill_summary(employee_id)
     await write_audit_event(
         event_type="SKILL_PROFILE_UPDATED",
         actor=employee_id,
@@ -342,6 +342,7 @@ async def list_new_employees(current_user: CurrentUser = Depends(require_admin))
                 "email": e.get("email"),
                 "department": e.get("department"),
                 "job_title": e.get("jobTitle"),
+                "hire_date": e.get("hireDate"),
                 # Distinguishes "never started" from "has a skill profile but
                 # no resume" — the two need different nudges.
                 "has_profile": e.get("hasProfile", False),
@@ -478,7 +479,7 @@ async def skill_employees_excel(
 @router.get("/hr/all-employees")
 async def all_employees(current_user: CurrentUser = Depends(require_hr)):
     """Full org-wide employee directory for the HR Employee List section."""
-    data = await get_full_employee_directory()
+    data = await get_staff_rows()
     return {"status": "success", "count": len(data), "data": data}
 
 
@@ -501,16 +502,15 @@ async def talent_pool(current_user: CurrentUser = Depends(require_hr)):
 
 @router.get("/hr/skill-summary-employees")
 async def skill_summary_employees(current_user: CurrentUser = Depends(require_hr)):
-    """Employee List sourced directly from employee_skill_summary — the 6
-    skill-profile fields (no bench status) joined with resume_store."""
-    data = await get_all_skill_summary_employees()
+    """Every current employee for the Employee List, with or without a profile."""
+    data = await get_staff_rows()
     return {"status": "success", "count": len(data), "data": data}
 
 
 @router.get("/hr/all-employees-excel")
 async def all_employees_excel(current_user: CurrentUser = Depends(require_hr)):
     """Generates an Excel report containing every employee in the org."""
-    data = await get_full_employee_directory()
+    data = await get_staff_rows()
     if not data:
         raise HTTPException(status_code=404, detail="No employees found")
 

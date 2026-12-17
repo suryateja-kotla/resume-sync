@@ -7,7 +7,9 @@ from dotenv import load_dotenv
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo.errors import PyMongoError
 from constants.skill_categories import SKILL_CATEGORIES, normalize_skill
+from services.experience import aged, live_experience
 from services.gcs_service import delete_resume
+from services.role_service import has_staff_id
 import logging
 
 logger = logging.getLogger(__name__)
@@ -26,11 +28,36 @@ col_resume_store = db["resume_store"]
 col_audit_data = db["audit_data"]
 col_employee_skill_summary = db["employee_skill_summary"]
 
+# What live_experience() needs from a resume document.
+_RESUME_EXP_FIELDS = {"total_experience": 1, "total_experience_as_of": 1, "updated_at": 1}
+
+
+def _designation(account: Dict[str, Any], skill: Dict[str, Any]) -> str:
+    """Directory job title, or the self-entered one where Entra has none."""
+    title = " ".join((account.get("jobTitle") or "").split())
+    return title or skill.get("current_designation") or ""
+
+
+def _merge_account(account: Dict[str, Any], skill: Dict[str, Any]) -> Dict[str, Any]:
+    """user_accounts + employee_skill_summary in the shape the routes expect.
+
+    Name, title and department come from user_accounts, which the directory
+    sync keeps current; the skill summary only fills gaps."""
+    return {
+        **account,
+        "fullName": (
+            account.get("fullName")
+            or skill.get("name")
+            or account.get("email", "").split("@")[0].title()
+        ),
+        "currentRole": _designation(account, skill),
+        "department":  account.get("department") or skill.get("department", ""),
+        "isOnBench":   bool(account.get("inTalentPool")),
+    }
+
 
 async def get_employee_by_email(email: str) -> Optional[Dict[str, Any]]:
-    """Returns a merged dict of user_accounts + employee_skill_summary fields
-    so callers get employeeId, role, status, fullName, currentRole, department,
-    isOnBench — same shape as before, no code changes needed in routes."""
+    """Merged account + skill profile, keyed on email."""
     try:
         account = await col_user_accounts.find_one({"email": email}, {"_id": 0})
         if not account:
@@ -38,13 +65,7 @@ async def get_employee_by_email(email: str) -> Optional[Dict[str, Any]]:
         skill = await col_employee_skill_summary.find_one(
             {"employee_id": account["employeeId"]}, {"_id": 0}
         ) or {}
-        return {
-            **account,
-            "fullName":    skill.get("name", account.get("email", "").split("@")[0].title()),
-            "currentRole": skill.get("current_designation", ""),
-            "department":  skill.get("department", ""),
-            "isOnBench":   skill.get("is_on_bench", False),
-        }
+        return _merge_account(account, skill)
     except PyMongoError as e:
         logger.error(f"get_employee_by_email error: {e}")
         return None
@@ -61,11 +82,40 @@ async def get_employee_by_email(email: str) -> Optional[Dict[str, Any]]:
 # invalidate_active_employee_cache() is called by the sync so a change lands
 # immediately rather than waiting out the TTL.
 _ACTIVE_CACHE_TTL_SECONDS = 300
-_active_cache: Dict[bool, tuple[float, list[str]]] = {}
+_active_cache: Dict[bool, tuple[float, Dict[str, Dict[str, Any]]]] = {}
 
 
 def invalidate_active_employee_cache() -> None:
     _active_cache.clear()
+
+
+async def get_active_accounts(exclude_hr: bool = True) -> Dict[str, Dict[str, Any]]:
+    """{employeeId: account} for current staff — who works here, per Entra.
+
+    This, not employee_skill_summary, is the list of employees: that collection
+    only has a row for people in the July import or who filled in a profile, so
+    building screens from it hid every later joiner. Raises PyMongoError."""
+    cached = _active_cache.get(exclude_hr)
+    if cached and (time.monotonic() - cached[0]) < _ACTIVE_CACHE_TTL_SECONDS:
+        return cached[1]
+
+    criteria: Dict[str, Any] = {"canSignIn": True}
+    if exclude_hr:
+        criteria["role"] = {"$ne": "HR"}
+    accounts = {
+        doc["employeeId"]: doc
+        async for doc in col_user_accounts.find(
+            criteria,
+            {
+                "_id": 0, "employeeId": 1, "fullName": 1, "email": 1,
+                "department": 1, "jobTitle": 1, "hireDate": 1, "inTalentPool": 1,
+            },
+        )
+        # Service/admin mailboxes carry a synthetic id and are not people.
+        if doc.get("employeeId") and not doc["employeeId"].startswith("ADMIN-")
+    }
+    _active_cache[exclude_hr] = (time.monotonic(), accounts)
+    return accounts
 
 
 async def active_employee_filter(exclude_hr: bool = True) -> Dict[str, Any]:
@@ -88,23 +138,8 @@ async def active_employee_filter(exclude_hr: bool = True) -> Dict[str, Any]:
     query. If the lookup fails it returns an empty filter — showing slightly
     too much is a better failure than showing HR an empty dashboard.
     """
-    cached = _active_cache.get(exclude_hr)
-    if cached and (time.monotonic() - cached[0]) < _ACTIVE_CACHE_TTL_SECONDS:
-        return {"employee_id": {"$in": cached[1]}}
-
     try:
-        criteria: Dict[str, Any] = {"canSignIn": True}
-        if exclude_hr:
-            criteria["role"] = {"$ne": "HR"}
-        ids = [
-            doc["employeeId"]
-            async for doc in col_user_accounts.find(
-                criteria, {"_id": 0, "employeeId": 1}
-            )
-            if doc.get("employeeId")
-        ]
-        _active_cache[exclude_hr] = (time.monotonic(), ids)
-        return {"employee_id": {"$in": ids}}
+        return {"employee_id": {"$in": list(await get_active_accounts(exclude_hr))}}
     except PyMongoError as e:
         logger.error(f"active_employee_filter error: {e}")
         return {}
@@ -125,13 +160,7 @@ async def get_employee_by_id(employee_id: str) -> Optional[Dict[str, Any]]:
         skill = await col_employee_skill_summary.find_one(
             {"employee_id": employee_id}, {"_id": 0}
         ) or {}
-        return {
-            **account,
-            "fullName":    skill.get("name", account.get("email", "").split("@")[0].title()),
-            "currentRole": skill.get("current_designation", ""),
-            "department":  skill.get("department", ""),
-            "isOnBench":   skill.get("is_on_bench", False),
-        }
+        return _merge_account(account, skill)
     except PyMongoError as e:
         logger.error(f"get_employee_by_id error: {e}")
         return None
@@ -307,6 +336,64 @@ async def upsert_employee_data(
         return {"status": "error", "message": str(e)}
 
 
+def _parse_graph_datetime(raw: Optional[str]) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")) if raw else None
+    except ValueError:
+        return None
+
+
+async def rekey_employee(old_id: str, new_id: str, actor: str) -> None:
+    """Move everything held under one employee id to another.
+
+    IT reissues ids — on conversion from intern, on relocation to the US — and
+    the profile, skill history and resume have to follow. Each collection is
+    skipped if the new id already has data there, so nothing is overwritten.
+
+    The account row moves last: if this fails part-way, the next sync still
+    finds the old account and finishes the job. Raises PyMongoError."""
+    for col in (col_employee_skill_summary, col_employee_resume_data, col_resume_store):
+        if await col.find_one({"employee_id": new_id}, {"_id": 1}):
+            logger.warning(
+                "Re-key %s -> %s: %s already has data for the new id, left as is",
+                old_id, new_id, col.name,
+            )
+            continue
+        await col.update_one({"employee_id": old_id}, {"$set": {"employee_id": new_id}})
+
+    # Sessions carry the old id, which no longer resolves to anything.
+    await db["sessions"].delete_many({"employee_id": old_id})
+    await col_user_accounts.update_one(
+        {"employeeId": old_id}, {"$set": {"employeeId": new_id}}
+    )
+    invalidate_active_employee_cache()
+    logger.info("Employee id reissued: %s -> %s", old_id, new_id)
+    await write_audit_event(
+        event_type="EMPLOYEE_ID_REISSUED",
+        actor=actor,
+        employee_id=new_id,
+        payload={"from": old_id, "to": new_id},
+    )
+
+
+async def adopt_reissued_id(employee_id: str, entra_object_id: str) -> None:
+    """At sign-in: if this same Entra account is on file under another id, move
+    its records over now instead of showing an empty profile until the next
+    sync. Never raises — the sync will retry."""
+    if not entra_object_id:
+        return
+    try:
+        rows = await col_user_accounts.find(
+            {"$or": [{"employeeId": employee_id}, {"entraObjectId": entra_object_id}]},
+            {"_id": 0, "employeeId": 1},
+        ).to_list(length=None)
+        ids = {row.get("employeeId") for row in rows}
+        if len(ids) == 1 and employee_id not in ids:
+            await rekey_employee(ids.pop(), employee_id, actor="sign_in")
+    except PyMongoError as e:
+        logger.error(f"adopt_reissued_id error for {employee_id}: {e}")
+
+
 async def upsert_user_from_directory(
     profile: Dict[str, Any],
     decision: Any,
@@ -350,6 +437,9 @@ async def upsert_user_from_directory(
         "status":           "Active" if decision.can_sign_in else "Inactive",
         "directorySyncedAt": now,
     }
+    # Only the directory sync requests this field; a sign-in must not blank it.
+    if "employeeHireDate" in profile:
+        fields["hireDate"] = _parse_graph_datetime(profile["employeeHireDate"])
 
     try:
         result = await col_user_accounts.update_one(
@@ -378,11 +468,24 @@ async def save_employee_resume_data(
         skills = resume_data.get("technical_skills", {})
         search_tags = _extract_search_tags(skills)
 
+        # Every section save rewrites the whole resume, so updated_at says
+        # nothing about the experience figure. Date it only when it changes.
+        now = datetime.now(timezone.utc)
+        existing = await col_employee_resume_data.find_one(
+            {"employee_id": employee_id}, {"_id": 0, **_RESUME_EXP_FIELDS}
+        ) or {}
+        total_as_of = now
+        if existing.get("total_experience") == resume_data.get("total_experience"):
+            total_as_of = (
+                existing.get("total_experience_as_of") or existing.get("updated_at") or now
+            )
+
         doc = {
             **resume_data,
             "employee_id": employee_id,
             "search_tags": search_tags,
-            "updated_at": datetime.now(timezone.utc),
+            "total_experience_as_of": total_as_of,
+            "updated_at": now,
         }
 
         result = await col_employee_resume_data.update_one(
@@ -449,6 +552,61 @@ async def get_employee_skill_summary(employee_id: str) -> Optional[Dict[str, Any
         return None
 
 
+async def get_live_skill_summary(employee_id: str) -> Optional[Dict[str, Any]]:
+    """The skill profile as it stands today: experience aged to now, title and
+    bench status from the directory. None only if it could not be read."""
+    try:
+        summary, account, resume = await asyncio.gather(
+            col_employee_skill_summary.find_one({"employee_id": employee_id}, {"_id": 0}),
+            col_user_accounts.find_one({"employeeId": employee_id}, {"_id": 0}),
+            col_employee_resume_data.find_one(
+                {"employee_id": employee_id}, {"_id": 0, **_RESUME_EXP_FIELDS}
+            ),
+        )
+    except PyMongoError as e:
+        logger.error(f"get_live_skill_summary error: {e}")
+        return None
+
+    account = account or {}
+    total, skill_exp = live_experience(summary, resume, account.get("hireDate"))
+    return {
+        "employee_id": employee_id,
+        "name": account.get("fullName"),
+        "current_skill": "",
+        **(summary or {}),
+        "current_designation": _designation(account, summary or {}),
+        # Tells the form to show the title read-only: it comes from Entra.
+        "designation_from_directory": bool((account.get("jobTitle") or "").strip()),
+        "total_exp": total or 0,
+        "current_skill_exp": skill_exp or 0,
+        "is_on_bench": bool(account.get("inTalentPool")),
+    }
+
+
+async def set_total_experience(employee_id: str, total_exp: float) -> None:
+    """Carry a total entered on the resume form into the skill profile, which is
+    what every screen reads. Does nothing if there is no profile row yet — the
+    resume figure is used directly in that case."""
+    try:
+        existing = await col_employee_skill_summary.find_one({"employee_id": employee_id})
+        if not existing:
+            return
+        now = datetime.now(timezone.utc)
+        as_of = existing.get("exp_as_of") or existing.get("updated_at")
+        await col_employee_skill_summary.update_one(
+            {"employee_id": employee_id},
+            {"$set": {
+                "total_exp": total_exp,
+                "current_skill_exp": round(
+                    aged(existing.get("current_skill_exp"), as_of, now), 2
+                ),
+                "exp_as_of": now,
+            }},
+        )
+    except PyMongoError as e:
+        logger.error(f"set_total_experience error for {employee_id}: {e}")
+
+
 async def upsert_employee_skill_summary(
     employee_id: str,
     name: str,
@@ -472,7 +630,12 @@ async def upsert_employee_skill_summary(
 
         new_skill = normalize_skill(current_skill) if current_skill is not None else existing.get("current_skill", "")
         old_skill = existing.get("current_skill", "")
-        old_skill_exp = existing.get("current_skill_exp", 0)
+        # Both figures share one date, so bring the stored ones up to today
+        # before stamping it; otherwise saving one would freeze the other.
+        now = datetime.now(timezone.utc)
+        exp_as_of = existing.get("exp_as_of") or existing.get("updated_at")
+        old_total_exp = round(aged(existing.get("total_exp"), exp_as_of, now), 2)
+        old_skill_exp = round(aged(existing.get("current_skill_exp"), exp_as_of, now), 2)
         skill_history = existing.get("skill_history", [])
 
         # If skill changed and there was a previous skill, push it to history
@@ -494,11 +657,12 @@ async def upsert_employee_skill_summary(
                 else existing.get("current_designation", "")
             ),
             "current_skill": new_skill,
-            "total_exp": total_exp if total_exp is not None else existing.get("total_exp", 0),
+            "total_exp": total_exp if total_exp is not None else old_total_exp,
             "current_skill_exp": (
                 current_skill_exp if current_skill_exp is not None
-                else existing.get("current_skill_exp", 0)
+                else old_skill_exp
             ),
+            "exp_as_of": now,
             "primary_skill": (
                 primary_skill if primary_skill is not None
                 else existing.get("primary_skill", "")
@@ -567,9 +731,14 @@ async def get_new_employees() -> list[Dict[str, Any]]:
             },
             {
                 "_id": 0, "employeeId": 1, "fullName": 1, "email": 1,
-                "department": 1, "jobTitle": 1, "directorySyncedAt": 1,
+                "department": 1, "jobTitle": 1, "hireDate": 1,
             },
-        ).sort("employeeId", 1).to_list(length=None)
+        ).to_list(length=None)
+        # Latest joiners first; anyone without a joining date goes last.
+        accounts.sort(
+            key=lambda a: (a["hireDate"].timestamp() if a.get("hireDate") else 0),
+            reverse=True,
+        )
 
         # Unfiltered reads, then intersect in Python. Passing a 300-element
         # $in to Firestore's compat layer took 24 seconds; fetching both
@@ -593,6 +762,10 @@ async def get_new_employees() -> list[Dict[str, Any]]:
                 "email":       a.get("email") or "",
                 "department":  a.get("department") or "",
                 "jobTitle":    a.get("jobTitle") or "",
+                # Marked UTC so the browser shows the right day in IST.
+                "hireDate": (
+                    a["hireDate"].replace(tzinfo=timezone.utc) if a.get("hireDate") else None
+                ),
                 # Lets HR distinguish "never started" from "uploaded a resume
                 # but never completed their skill profile" — different nudge.
                 "hasProfile":  a["employeeId"] in with_profile,
@@ -648,8 +821,11 @@ async def get_employees_by_skill(
     that value are returned (the "2+ yrs" / "3+ yrs" experience filter)."""
     try:
         target = normalize_skill(skill)
+        accounts, resumes = await asyncio.gather(
+            get_active_accounts(), _get_resume_experience()
+        )
         cursor = col_employee_skill_summary.find(
-            await active_employee_filter(),
+            {"employee_id": {"$in": list(accounts)}},
             {
                 "_id": 0,
                 "employee_id": 1,
@@ -662,12 +838,20 @@ async def get_employees_by_skill(
                 "primary_skill": 1,
                 "secondary_skill": 1,
                 "skill_history": 1,
+                "exp_as_of": 1,
+                "updated_at": 1,
             },
         )
         results = []
         async for doc in cursor:
             if normalize_skill(doc.get("current_skill", "")) != target:
                 continue
+            employee_id = doc["employee_id"]
+            doc.update(
+                _current_fields(accounts[employee_id], doc, resumes.get(employee_id))
+            )
+            doc.pop("exp_as_of", None)
+            doc.pop("updated_at", None)
             if min_skill_exp is not None and (
                 doc.get("current_skill_exp") or 0
             ) < min_skill_exp:
@@ -695,45 +879,72 @@ async def _get_resume_paths_by_employee_id(employee_ids: list[str]) -> Dict[str,
     return {doc["employee_id"]: doc["resume_path"] async for doc in cursor}
 
 
-async def get_full_employee_directory() -> list[Dict[str, Any]]:
-    """Full org-wide employee list for the HR 'Employee List' Excel report —
-    sourced entirely from employee_skill_summary (single source of truth)
-    joined with user_accounts for role/status and resume collections."""
-    try:
-        # HR exclusion now lives in active_employee_filter() so the Employee
-        # List and this export cannot drift apart again.
-        skill_docs = await col_employee_skill_summary.find(
-            await active_employee_filter(), {"_id": 0}
-        ).to_list(length=None)
-
-        resumed_ids = set(await col_employee_resume_data.distinct("employee_id"))
-        resume_paths = await _get_resume_paths_by_employee_id(
-            [d["employee_id"] for d in skill_docs]
+async def _get_resume_experience() -> Dict[str, Dict[str, Any]]:
+    """{employee_id: experience fields} for everyone with a resume. Read whole
+    and matched in Python, which is faster here than a 300-id $in."""
+    return {
+        doc["employee_id"]: doc
+        async for doc in col_employee_resume_data.find(
+            {}, {"_id": 0, "employee_id": 1, **_RESUME_EXP_FIELDS}
         )
+        if doc.get("employee_id")
+    }
 
-        results = []
-        for skill in skill_docs:
-            emp_id = skill["employee_id"]
-            results.append(
-                {
-                    "employee_id":        emp_id,
-                    "name":               skill.get("name", ""),
-                    "email":              skill.get("email", ""),
-                    "department":         skill.get("department", ""),
-                    "current_role":       skill.get("current_designation", ""),
-                    "current_designation": skill.get("current_designation", ""),
-                    "current_skill":      skill.get("current_skill", ""),
-                    "total_exp":          skill.get("total_exp", ""),
-                    "current_skill_exp":  skill.get("current_skill_exp", ""),
-                    "bench_status":       "On Bench" if skill.get("is_on_bench") else "Active",
-                    "resume_status":      "Uploaded" if emp_id in resumed_ids else "Pending",
-                    "resume_path":        resume_paths.get(emp_id),
-                }
-            )
-        return results
+
+def _current_fields(
+    account: Dict[str, Any],
+    skill: Optional[Dict[str, Any]],
+    resume: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """The fields whose stored copy in the skill profile goes out of date."""
+    total, skill_exp = live_experience(skill, resume, account.get("hireDate"))
+    skill = skill or {}
+    return {
+        "name":                account.get("fullName") or skill.get("name", ""),
+        "email":               account.get("email") or skill.get("email", ""),
+        "current_designation": _designation(account, skill),
+        "total_exp":           total,
+        "current_skill_exp":   skill_exp,
+    }
+
+
+async def get_staff_rows() -> list[Dict[str, Any]]:
+    """One row per current employee, whether or not they have a profile yet.
+
+    Feeds both the Employee List and its Excel export, so the two agree."""
+    try:
+        accounts, skill_docs, resumes, path_docs = await asyncio.gather(
+            get_active_accounts(),
+            col_employee_skill_summary.find({}, {"_id": 0}).to_list(length=None),
+            _get_resume_experience(),
+            col_resume_store.find(
+                {}, {"_id": 0, "employee_id": 1, "resume_path": 1}
+            ).to_list(length=None),
+        )
     except PyMongoError as e:
-        logger.error(f"get_full_employee_directory error: {e}")
+        logger.error(f"get_staff_rows error: {e}")
         return []
+
+    skills = {doc["employee_id"]: doc for doc in skill_docs if doc.get("employee_id")}
+    paths = {doc["employee_id"]: doc.get("resume_path") for doc in path_docs}
+
+    rows = []
+    for employee_id, account in sorted(accounts.items()):
+        skill = skills.get(employee_id)
+        current = _current_fields(account, skill, resumes.get(employee_id))
+        rows.append({
+            "employee_id":      employee_id,
+            **current,
+            "department":       account.get("department") or "",
+            "current_role":     current["current_designation"],
+            "current_skill":    (skill or {}).get("current_skill") or "",
+            "bench_status":     "On Bench" if account.get("inTalentPool") else "Active",
+            "resume_status":    "Uploaded" if employee_id in resumes else "Pending",
+            "resume_path":      paths.get(employee_id),
+            # With no profile yet there is nothing to have responded about.
+            "monthly_response": derive_monthly_response(skill) if skill else "Pending",
+        })
+    return rows
 
 
 # ── Monthly-update response tracking ──────────────────────────────────────────
@@ -791,59 +1002,6 @@ def derive_monthly_response(doc: Dict[str, Any]) -> str:
     return "No Response"
 
 
-async def get_all_skill_summary_employees() -> list[Dict[str, Any]]:
-    """Returns all records from employee_skill_summary joined with resume_store
-    for the Employee List table — no bench status, just skill profile fields.
-
-    Resume status uses employee_resume_data as the authoritative source
-    (parsed content exists = resume uploaded/seeded). resume_store path is
-    included when available but is not required for Uploaded status — some
-    employees were seeded directly without a file path record.
-    """
-    try:
-        # Current staff only — leavers were appearing in this list because
-        # employee_skill_summary has no active/inactive concept of its own.
-        docs = await col_employee_skill_summary.find(
-            await active_employee_filter(),
-            {
-                "_id": 0,
-                "employee_id": 1,
-                "name": 1,
-                "email": 1,
-                "current_designation": 1,
-                "current_skill": 1,
-                "total_exp": 1,
-                "current_skill_exp": 1,
-                # Monthly-update response tracking (populated by the monthly
-                # scheduler flow — see derive_monthly_response below).
-                "monthly_response": 1,
-                "monthly_prompt_sent_at": 1,
-            },
-        ).sort("employee_id", 1).to_list(length=None)
-
-        ids = [d["employee_id"] for d in docs]
-
-        # employee_resume_data is the source of truth — if parsed content exists,
-        # the employee has a resume regardless of whether resume_store has a path.
-        resumed_ids = set(
-            await col_employee_resume_data.distinct("employee_id", {"employee_id": {"$in": ids}})
-        )
-        resume_paths = await _get_resume_paths_by_employee_id(ids)
-
-        for d in docs:
-            eid = d["employee_id"]
-            d["resume_path"] = resume_paths.get(eid)
-            d["resume_status"] = "Uploaded" if eid in resumed_ids else "Pending"
-            d["monthly_response"] = derive_monthly_response(d)
-            # Drop the raw fields the derivation consumed — the frontend only
-            # needs the final status string.
-            d.pop("monthly_prompt_sent_at", None)
-        return docs
-    except PyMongoError as e:
-        logger.error(f"get_all_skill_summary_employees error: {e}")
-        return []
-
-
 async def get_talent_pool() -> Dict[str, Any]:
     """Talent Pool, split into the two tabs the HR screen shows.
 
@@ -877,7 +1035,7 @@ async def get_talent_pool() -> Dict[str, Any]:
             {
                 "_id": 0, "employeeId": 1, "fullName": 1, "email": 1,
                 "jobTitle": 1, "department": 1, "isIntern": 1, "canSignIn": 1,
-                "employeeType": 1, "officeLocation": 1,
+                "employeeType": 1, "officeLocation": 1, "hireDate": 1,
             },
         ).sort("employeeId", 1).to_list(length=None)
 
@@ -899,6 +1057,7 @@ async def get_talent_pool() -> Dict[str, Any]:
         # straight from these cards, and the card needs to know whether one
         # exists at all before offering the button.
         resume_paths = await _get_resume_paths_by_employee_id(bench_ids)
+        resumes = await _get_resume_experience()
 
         for account in accounts:
             employee_id = account.get("employeeId")
@@ -911,6 +1070,9 @@ async def get_talent_pool() -> Dict[str, Any]:
                     "job_title":       account.get("jobTitle"),
                     "employee_type":   account.get("employeeType"),
                     "office_location": account.get("officeLocation"),
+                    # Staff id issued but the record still says intern: the
+                    # conversion is only half-finished in Entra.
+                    "staff_id_issued": has_staff_id(employee_id),
                 })
                 continue
 
@@ -924,15 +1086,16 @@ async def get_talent_pool() -> Dict[str, Any]:
             # profile yet — shown as blank rather than hidden, so HR can see
             # who still needs chasing.
             skill = skills_by_id.get(employee_id, {})
+            current = _current_fields(account, skill, resumes.get(employee_id))
             bench.append({
                 "employee_id":         employee_id,
                 "name":                account.get("fullName") or skill.get("name"),
                 "email":               account.get("email"),
                 "job_title":           account.get("jobTitle"),
-                "current_designation": skill.get("current_designation"),
+                "current_designation": current["current_designation"],
                 "current_skill":       skill.get("current_skill"),
-                "total_exp":           skill.get("total_exp"),
-                "current_skill_exp":   skill.get("current_skill_exp"),
+                "total_exp":           current["total_exp"],
+                "current_skill_exp":   current["current_skill_exp"],
                 "primary_skill":       skill.get("primary_skill"),
                 "secondary_skill":     skill.get("secondary_skill"),
                 "has_profile":         bool(skill),
@@ -1030,20 +1193,13 @@ async def get_hr_metrics() -> Dict[str, Any]:
         # Every count here is scoped to current staff. Including leavers made
         # headcount and resume-coverage both wrong: the denominator counted
         # people who had left, so coverage read lower than it really was.
-        active = await active_employee_filter()
+        active_ids = list(await get_active_accounts())
+        active = {"employee_id": {"$in": active_ids}}
 
         # Both counts must come from the *same* population or coverage is
-        # nonsense. Scoping them separately produced 248 resumes against 246
-        # employees — 100.8% coverage and -2 pending — because some people
-        # have parsed resume data but no skill-summary row.
-        active_summary_ids = [
-            doc["employee_id"]
-            async for doc in col_employee_skill_summary.find(
-                active, {"_id": 0, "employee_id": 1}
-            )
-            if doc.get("employee_id")
-        ]
-        total_employees = len(active_summary_ids)
+        # nonsense, and that population is current staff per the directory —
+        # not skill-summary rows, which recent joiners do not have yet.
+        total_employees = len(active_ids)
 
         # These seven queries are independent of each other, so they run
         # concurrently. Run sequentially they cost seven ~330ms Firestore
@@ -1065,9 +1221,7 @@ async def get_hr_metrics() -> Dict[str, Any]:
             uploads_30d,
             feed_docs,
         ) = await asyncio.gather(
-            col_employee_resume_data.count_documents(
-                {"employee_id": {"$in": active_summary_ids}}
-            ),
+            col_employee_resume_data.count_documents(active),
             # Bench comes from the directory (department = Talent Pool), not
             # the retired is_on_bench flag.
             col_user_accounts.count_documents({"inTalentPool": True, "canSignIn": True}),

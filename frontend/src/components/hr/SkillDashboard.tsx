@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Download, Filter, Sparkles, ArrowLeft, History } from 'lucide-react'
 import api, { API_BASE_URL } from '../../api/axios'
 import { useCachedResource } from '../../hooks/useCachedResource'
-import { SkillRack, SkillEmployee, getSkillBadgeClass } from '../../types/hr'
+import { formatYears, SkillRack, SkillEmployee, getSkillBadgeClass } from '../../types/hr'
 import { getSkillMeta } from './skillMeta'
 import SkillChips from './SkillChips'
 
@@ -265,11 +265,11 @@ export default function SkillDashboard() {
                         </div>
                         <div className="rounded-2xl border border-slate-200 bg-white p-3">
                           <p className="mb-0.5 text-xs font-semibold uppercase tracking-[0.2em] text-slate-400">Total Exp</p>
-                          <p className="text-sm font-medium text-slate-700">{emp.total_exp} yrs</p>
+                          <p className="text-sm font-medium text-slate-700">{formatYears(emp.total_exp)}</p>
                         </div>
                         <div className="rounded-2xl border border-slate-200 bg-white p-3">
                           <p className="mb-0.5 text-xs font-semibold uppercase tracking-[0.2em] text-slate-400">Skill Exp</p>
-                          <p className="text-sm font-medium text-slate-700">{emp.current_skill_exp} yrs</p>
+                          <p className="text-sm font-medium text-slate-700">{formatYears(emp.current_skill_exp)}</p>
                         </div>
                         <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3">
                           <p className="mb-1 text-xs font-semibold uppercase tracking-[0.2em] text-slate-400">Primary Skill</p>

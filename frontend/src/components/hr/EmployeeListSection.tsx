@@ -3,7 +3,7 @@ import { Search, Users, Trash2, BriefcaseBusiness, BadgeCheck, Download, Sparkle
 import api, { API_BASE_URL } from '../../api/axios'
 import { useCachedResource, invalidate } from '../../hooks/useCachedResource'
 import { useAuth } from '../../context/AuthContext'
-import { SkillSummaryRow, MonthlyResponse, MONTHLY_RESPONSE_BADGE, getSkillBadgeClass } from '../../types/hr'
+import { formatYears, SkillSummaryRow, MonthlyResponse, MONTHLY_RESPONSE_BADGE, getSkillBadgeClass } from '../../types/hr'
 
 // actorEmail is gone: the backend records the signed-in user as the audit
 // actor, so the client no longer states who it claims to be.
@@ -215,8 +215,8 @@ export default function EmployeeListSection() {
                       </td>
                       <td className="px-5 py-4 text-slate-700">
                         <div className="flex flex-col">
-                          <span className="font-medium">{emp.total_exp ?? '—'} yrs</span>
-                          <span className="text-xs text-slate-400">Skill exp {emp.current_skill_exp ?? '—'} yrs</span>
+                          <span className="font-medium">{formatYears(emp.total_exp)}</span>
+                          <span className="text-xs text-slate-400">Skill exp {formatYears(emp.current_skill_exp)}</span>
                         </div>
                       </td>
                       <td className="px-5 py-4">

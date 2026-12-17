@@ -779,6 +779,7 @@ export default function EmployeeDashboard() {
         name={skillSummary?.name || user?.fullName || undefined}
         email={profile?.email || user?.email || undefined}
         designation={editDesignation}
+        designationLocked={skillSummary?.designation_from_directory}
         currentSkill={editCurrentSkill}
         totalExp={editTotalExp}
         skillExp={editSkillExp}

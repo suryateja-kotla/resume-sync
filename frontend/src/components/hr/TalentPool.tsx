@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { Sparkles, Users, BriefcaseBusiness, Download, GraduationCap, MapPin } from 'lucide-react'
 import { API_BASE_URL } from '../../api/axios'
 import { useCachedResource } from '../../hooks/useCachedResource'
+import { formatYears } from '../../types/hr'
 import SkillChips from './SkillChips'
 
 interface BenchMember {
@@ -11,8 +12,8 @@ interface BenchMember {
   job_title?: string
   current_designation?: string
   current_skill?: string
-  total_exp?: number
-  current_skill_exp?: number
+  total_exp?: number | null
+  current_skill_exp?: number | null
   primary_skill?: string
   secondary_skill?: string
   has_profile: boolean
@@ -28,6 +29,8 @@ interface Intern {
   job_title?: string
   employee_type?: string
   office_location?: string
+  /** Permanent id issued while the directory still says intern. */
+  staff_id_issued?: boolean
 }
 
 interface Props {
@@ -151,11 +154,11 @@ export default function TalentPool({ onCountChange }: Props) {
                     </div>
                     <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
                       <p className="mb-0.5 text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-400">Total Exp</p>
-                      <p className="text-sm font-medium text-slate-700">{emp.total_exp ?? '—'} yrs</p>
+                      <p className="text-sm font-medium text-slate-700">{formatYears(emp.total_exp)}</p>
                     </div>
                     <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
                       <p className="mb-0.5 text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-400">Skill Exp</p>
-                      <p className="text-sm font-medium text-slate-700">{emp.current_skill_exp ?? '—'} yrs</p>
+                      <p className="text-sm font-medium text-slate-700">{formatYears(emp.current_skill_exp)}</p>
                     </div>
                     <div className="min-w-0 rounded-2xl border border-slate-200 bg-slate-50 p-3">
                       <p className="mb-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-400">Primary Skill</p>
@@ -246,6 +249,12 @@ export default function TalentPool({ onCountChange }: Props) {
                       <GraduationCap className="h-4 w-4" />
                       Sign-in not yet enabled
                     </div>
+                    {person.staff_id_issued && (
+                      <div className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
+                        Has a staff ID, but the directory still lists them as an intern. Update
+                        their employment type in Entra to finish moving them to full time.
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

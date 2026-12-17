@@ -6,6 +6,8 @@ export interface NewEmployee {
   email: string
   department?: string
   job_title?: string
+  /** Joining date from the directory. */
+  hire_date?: string | null
   /** True when they have a skill profile but still no resume. */
   has_profile?: boolean
 }
@@ -29,8 +31,9 @@ export interface SkillEmployee {
   email: string
   current_designation: string
   current_skill: string
-  total_exp: number
-  current_skill_exp: number
+  /** Years as of today. Null when there is no profile or resume to go by. */
+  total_exp: number | null
+  current_skill_exp: number | null
   primary_skill?: string
   secondary_skill?: string
   skill_history?: SkillHistoryEntry[]
@@ -38,6 +41,8 @@ export interface SkillEmployee {
    *  which is what the download button checks before offering itself. */
   resume_path?: string
 }
+
+export const formatYears = (years?: number | null) => (years == null ? '—' : `${years} yrs`)
 
 export type MonthlyResponse = 'Updated' | 'Declined' | 'No Response' | 'Pending'
 
@@ -47,8 +52,8 @@ export interface SkillSummaryRow {
   email: string
   current_designation: string
   current_skill: string
-  total_exp: number | string
-  current_skill_exp: number | string
+  total_exp: number | null
+  current_skill_exp: number | null
   resume_path?: string
   monthly_response?: MonthlyResponse
 }
@@ -95,6 +100,8 @@ export const AUDIT_EVENT_TYPES = [
   'MONTHLY_UPDATE_SUBMITTED',
   'NEW_EMPLOYEE_PROVISIONED',
   'INVITE_SENT',
+  'INTERN_CONVERTED',
+  'EMPLOYEE_ID_REISSUED',
   'EMPLOYEE_DELETED',
 ]
 
@@ -106,6 +113,8 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
   MONTHLY_UPDATE_SUBMITTED: 'Monthly Update Submitted',
   NEW_EMPLOYEE_PROVISIONED: 'New Employee Provisioned',
   INVITE_SENT: 'Invite Sent',
+  INTERN_CONVERTED: 'Intern Converted',
+  EMPLOYEE_ID_REISSUED: 'Employee ID Reissued',
   EMPLOYEE_DELETED: 'Employee Deleted',
   // Legacy labels — kept so historical events (pre-cleanup) still render nicely
   LOGIN: 'Login',
@@ -122,6 +131,8 @@ export const AUDIT_EVENT_COLORS: Record<string, string> = {
   EMPLOYEE_DELETED: 'bg-red-50 text-red-700',
   NEW_EMPLOYEE_PROVISIONED: 'bg-emerald-50 text-emerald-700',
   INVITE_SENT: 'bg-sky-50 text-sky-700',
+  INTERN_CONVERTED: 'bg-emerald-50 text-emerald-700',
+  EMPLOYEE_ID_REISSUED: 'bg-amber-50 text-amber-700',
   // Legacy colors — for historical events still in the DB
   LOGIN: 'bg-slate-100 text-slate-700',
   LOGOUT: 'bg-slate-100 text-slate-700',

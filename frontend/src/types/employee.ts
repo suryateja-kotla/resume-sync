@@ -89,6 +89,8 @@ export interface SkillSummary {
   primary_skill: string
   secondary_skill: string
   is_on_bench: boolean
+  /** The title comes from Entra, so the form shows it read-only. */
+  designation_from_directory?: boolean
   skill_history: SkillHistoryEntry[]
   /** Set server-side on every save. Drives the "last updated N months ago"
    *  staleness nudge — completeness alone cannot show that a 100%-complete

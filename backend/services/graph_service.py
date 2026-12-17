@@ -31,7 +31,7 @@ GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 USER_FIELDS = (
     "id,displayName,givenName,surname,mail,userPrincipalName,"
     "employeeId,employeeType,jobTitle,department,officeLocation,"
-    "accountEnabled,userType"
+    "accountEnabled,userType,employeeHireDate"
 )
 
 # Graph caps $top at 999 for /users. Larger values are rejected outright

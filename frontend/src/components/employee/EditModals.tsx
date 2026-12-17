@@ -967,6 +967,7 @@ interface SkillProfileModalProps {
   name?: string;
   email?: string;
   designation: string;
+  designationLocked?: boolean;
   currentSkill: string;
   totalExp: number;
   skillExp: number;
@@ -992,6 +993,7 @@ export function SkillProfileModal({
   name,
   email,
   designation,
+  designationLocked,
   currentSkill,
   totalExp,
   skillExp,
@@ -1043,11 +1045,22 @@ export function SkillProfileModal({
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <FormLabel>Current Designation</FormLabel>
-            <FormInput
-              value={designation}
-              onChange={onDesignationChange}
-              placeholder="e.g. Senior Software Engineer"
-            />
+            {designationLocked ? (
+              <>
+                <p className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-700">
+                  {designation}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  From your company record. Contact HR to change it.
+                </p>
+              </>
+            ) : (
+              <FormInput
+                value={designation}
+                onChange={onDesignationChange}
+                placeholder="e.g. Senior Software Engineer"
+              />
+            )}
           </div>
           <div>
             <FormLabel>Current Skill</FormLabel>
@@ -1066,8 +1079,9 @@ export function SkillProfileModal({
               value={totalExp}
               onChange={(v) => onTotalExpChange(Number(v))}
               min={0}
-              step={0.5}
+              step={0.1}
             />
+            <p className="mt-1 text-xs text-slate-500">As of today. It increases automatically.</p>
           </div>
           <div>
             <FormLabel>Current Skill Experience (years)</FormLabel>
@@ -1076,7 +1090,7 @@ export function SkillProfileModal({
               value={skillExp}
               onChange={(v) => onSkillExpChange(Number(v))}
               min={0}
-              step={0.5}
+              step={0.1}
             />
           </div>
           <div>

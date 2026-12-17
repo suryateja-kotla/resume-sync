@@ -28,7 +28,11 @@ from fastapi.responses import JSONResponse, RedirectResponse
 
 from config.entra_config import settings
 from services.auth_service import CurrentUser, get_current_user, public_user
-from services.db_service import upsert_user_from_directory, write_audit_event
+from services.db_service import (
+    adopt_reissued_id,
+    upsert_user_from_directory,
+    write_audit_event,
+)
 from services.entra_service import (
     build_authorize_url,
     exchange_code,
@@ -182,6 +186,7 @@ async def callback(
     # Keep the app's copy of the directory record fresh on every sign-in, so a
     # role or department change takes effect immediately rather than waiting
     # for the next scheduled sync.
+    await adopt_reissued_id(decision.employee_id, identity.object_id)
     await upsert_user_from_directory(profile, decision, identity.object_id)
 
     # csrf_token itself isn't used here — it's read back from the session on
